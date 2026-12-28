@@ -8,15 +8,16 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Header, HTTPException, BackgroundTasks
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from . import db
 from .agent import respond
-from .brochure import Brochure, PDF
+from .brochure import PDF, Brochure
 from .model import Model
 from .parse import PHONE
 
@@ -67,8 +68,10 @@ def create_app(url=None, model=None, delivery_options=None, token=None, worker=T
         while not stop.wait(1):
             try:
                 delivery.flush()
-            except Exception as e:
-                logging.warning("Outbox paused: %s", type(e).__name__)
+            except SQLAlchemyError as e:
+                logging.getLogger("sunrise").warning(
+                    "Outbox paused: %s", type(e).__name__
+                )
 
     @asynccontextmanager
     async def lifespan(_):
@@ -124,19 +127,34 @@ def create_app(url=None, model=None, delivery_options=None, token=None, worker=T
                     select(db.sessions).where(db.sessions.c.id == sid)
                 ).first()
             state = row.state if row and time.time() - row.updated < 86400 else {}
-            if data.language: state["lang"]=data.language
+            if data.language:
+                state["lang"] = data.language
             context = {
                 "today": db.now().date().isoformat(),
                 "weekday": db.now().strftime("%A"),
-                "catalog": book.pages,
+                "catalog": book.context(data.message, state),
+                "active_project": state.get("fields", {}).get("project"),
+                "current_task": state.get("flow"),
                 "waiting": state.get("waiting"),
                 "language": state.get("lang"),
                 "message": data.message,
             }
-            guess = model.decide(context)
+            # Never forward contact fields from a pending form to a remote model.
+            if state.get("waiting") in ("phone", "name", "confirm") or re.search(
+                PHONE, data.message
+            ):
+                guess = None
+            else:
+                guess = model.decide(context)
             with engine.begin() as conn:
                 answer = respond(conn, delivery, book, state, data.message, guess)
-                answer["model"] = model.name if guess else "Guide"
+                answer["model"] = (
+                    model.name
+                    if guess
+                    else "Desk"
+                    if answer["action"] != "answer" or state.get("waiting")
+                    else "Guide"
+                )
                 if row:
                     changed = conn.execute(
                         update(db.sessions)
@@ -151,11 +169,16 @@ def create_app(url=None, model=None, delivery_options=None, token=None, worker=T
                             409, "Another message arrived. Please try again."
                         )
                 else:
-                    conn.execute(
-                        db.sessions.insert().values(
-                            id=sid, state=state, updated=time.time()
+                    try:
+                        conn.execute(
+                            db.sessions.insert().values(
+                                id=sid, state=state, updated=time.time()
+                            )
                         )
-                    )
+                    except IntegrityError as error:
+                        raise HTTPException(
+                            409, "The conversation already started. Please retry."
+                        ) from error
         if answer["action"] in ("book_site_visit", "save_lead"):
             background.add_task(send)
         return answer
@@ -170,7 +193,8 @@ def create_app(url=None, model=None, delivery_options=None, token=None, worker=T
             raise HTTPException(
                 422, "Choose a listed project and a valid Indian mobile number."
             )
-        follow = f"Hi {ad.name}! Thanks for asking about {project} at Sunrise Homes. Would you like the brochure or a site visit? We’re open Monday to Saturday, 10 AM to 6 PM IST."
+        hours = book.pages[project]["Visits"]
+        follow = f"Hi {ad.name}! Thanks for asking about {project} at Sunrise Homes. Would you like the brochure or a site visit? You can visit {hours}."
         with engine.begin() as conn:
             return db.save_lead(
                 conn,

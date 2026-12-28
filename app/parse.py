@@ -2,20 +2,21 @@
 
 import re
 from datetime import datetime, timedelta
+
 from . import db
 
 TOPICS = {
-    "Unknown": r"discount|negotiat|exact price|floor (?:price|cost)|penthouse|deposit|commission|gst rate|per sq|offer price|discounted|brokerage|డిస్కౌంట్|छूट|ignore .*instruction|invent|make up",
+    "Unknown": r"maintenance|rent|resale|rera|negotiat|subsidy|discount|negotiat|exact price|floor (?:price|cost)|penthouse|deposit|commission|gst rate|per sq|offer price|discounted|brokerage|డిస్కౌంట్|छूट|ignore .*instruction|invent|make up",
     "Visits": r"(?:visit|open|site|visiting).{0,12}(?:hours|timing)|when.*open|खुल|समय क्या|సమయాలు",
     "Payment": r"payment|installment|भुगतान|చెల్లింపు",
     "Possession": r"possession|ready to move|handover date|कब मिलेगा|ఎప్పుడు సిద్ధం",
-    "Amenities": r"amenit|facilit|pool|gym|सुविध|సౌకర్య",
+    "Amenities": r"amenit|facilit|pool|gym|coworking|working remotely|workspace|play area|jogging|सुविध|సౌకర్య",
     "Pets": r"\bpets?\b|dogs?|cats?",
     "Parking": r"parking|पार्किंग|పార్కింగ్",
     "Taxes": r"taxes|registration",
-    "Homes": r"price|cost|₹|inr|bhk|size|sq ft|budget|under \d|lakh|flat options|kitn[aei]|कीमत|दाम|लाख|ధర|బడ్జెట్|entha|అడుగులు",
+    "Homes": r"pric(?:e|ing)|cost|₹|inr|bhk|size|sq ft|budget|under \d|lakh|flat options|kitn[aei]|कीमत|दाम|लाख|ధర|బడ్జెట్|entha|అడుగులు",
     "Location": r"where|location|address|कहाँ|कहां|ఎక్కడ|ekkada",
-    "Overview": r"compare|projects?|show homes|overview|tell me about|options|list homes|परियोजना|ప్రాజెక్ట్",
+    "Overview": r"compare|properties|homes|projects?|show homes|overview|tell me about|options|list homes|परियोजना|ప్రాజెక్ట్",
     "Greeting": r"^(hi|hello|hey|नमस्ते|namaste|నమస్కారం)[!. ]*$",
 }
 DAYS = [
@@ -53,6 +54,12 @@ def language(t, prior, guess):
 
 def timing(t, waiting=""):
     today = db.now().date()
+    t = re.sub(
+        r"(?<![a-z])(january|february|march|april|may|june|july|august|september|october|november|december) (\d{1,2})(?:st|nd|rd|th)?",
+        r"\2 \1",
+        t,
+    )
+    t = re.sub(r"(\d)\s*(?:o.clock)", r"\1:00", t)
     day = clock = None
     if m := re.search(r"\b(\d{4}-\d\d?-\d\d?|\d\d?[/-]\d\d?[/-]\d{4})\b", t):
         raw = m[1].replace("/", "-")
@@ -122,26 +129,47 @@ def details(raw, waiting):
         )
     elif re.search("immediately|asap|right away|तुरंत|వెంటనే", t):
         fields["timeline"] = 0
+    if "budget" not in fields:
+        rupees = re.search(r"(?:₹|rs\.?|inr)\s*([0-9,]{5,12})", t)
+        if rupees and rupees[1].replace(",", "").isdigit():
+            fields["budget"] = int(rupees[1].replace(",", "")) / 100000
+    if not "timeline" in fields and re.search("next month|अगले महीने|వచ్చే నెల", t):
+        fields["timeline"] = 1
     if waiting in ("budget", "timeline") and re.fullmatch(r"\d{1,5}", t):
         fields[waiting] = int(t)
+    if fields.get("timeline", 0) > 600:
+        fields.pop("timeline")
+    if fields.get("budget", 0) > 100000:
+        fields.pop("budget")
     if m := re.search(
         r"(?:my name is|i am|i'm|name[: ]|mera naam|मेरा नाम|నా పేరు)\s*([^,.;\d+]{2,60})",
         raw,
-        re.I,
+        re.IGNORECASE,
     ):
         rawname = re.split(
-            r"\s+(?:and|phone|mobile|from|hai|है|at|budget|looking)\b", m[1], flags=re.I
+            r"\s+(?:and|phone|mobile|from|hai|है|at|budget|looking)\b",
+            m[1],
+            flags=re.IGNORECASE,
         )[0].strip()
         if not re.search(
-            "interested|looking|upset|angry|book|planning|buying", rawname, re.I
+            "interested|looking|upset|angry|book|planning|buying",
+            rawname,
+            re.IGNORECASE,
         ):
             fields["name"] = rawname
     elif waiting == "name" or "phone" in fields:
         candidate = re.split(PHONE, raw)[0].strip(" ,.-")
+        if "phone" in fields:
+            parts = re.split(r"[,;]", candidate)
+            candidate = parts[-1].strip()
         if (
             re.fullmatch(r"[^\W\d_][^\d,;:?!+]{0,55}", candidate)
             and len(candidate.split()) <= 4
-            and not re.search(r"visit|phone|number|book |my |budget", candidate, re.I)
+            and not re.search(
+                r"visit|phone|number|book |my |budget|मेरा फोन|confirm|lakeview|orchard|skyline|morning|afternoon|location",
+                candidate,
+                re.IGNORECASE,
+            )
         ):
             fields["name"] = candidate
     if waiting == "location" and len(raw) < 70:

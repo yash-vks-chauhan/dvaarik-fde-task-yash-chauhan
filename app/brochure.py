@@ -1,7 +1,7 @@
 """Page-level retrieval and exact fact projection from the brochure."""
 
-from pathlib import Path
 import re
+from pathlib import Path
 
 from pypdf import PdfReader
 
@@ -47,13 +47,44 @@ class Brochure:
 
     def match(self, text):
         t = text.casefold()
+        for name, variants in {
+            "lakeview": (
+                "lake view",
+                "लेकव्यू",
+                "लेक व्यू",
+                "లేక్‌వ్యూ",
+                "లేక్ వ్యూ",
+                "లేక్‌వ్యూ",
+                "లేక్‌వ్యు",
+            ),
+            "orchard": ("ऑर्चर्ड", "ऑर्चर्ड्", "ఆర్చర్డ్", "ఆర్చర్డు"),
+            "skyline": ("sky line", "स्काईलाइन", "స్కైలైన్", "స్కై లైన్"),
+            "kondapur": ("कोंडापुर", "కొండాపూర్"),
+            "tellapur": ("तेल्लापुर", "తెల్లాపూర్"),
+            "gachibowli": ("गाचीबौली", "గచ్చిబౌలి"),
+        }.items():
+            if any(v in t for v in variants):
+                t += " " + name
         return [
             k
             for k, p in self.pages.items()
             if any(
-                x in t for x in (k.casefold(), p["Location"].split(",")[0].casefold())
+                re.search(r"(?<![a-z])" + re.escape(x) + r"(?![a-z])", t)
+                for x in (k.casefold(), p["Location"].split(",")[0].casefold())
             )
         ]
+
+    def context(self, text, state):
+        """Narrow the model's context by project before it chooses a fact or action."""
+        matches = self.match(text)
+        previous = state.get("fields", {}).get("project")
+        if (
+            not matches
+            and previous in self.pages
+            and not re.search(r"compare|all projects|other", text, re.IGNORECASE)
+        ):
+            matches = [previous]
+        return {k: self.pages[k] for k in matches} if matches else self.pages
 
     def retrieve(self, project, topic, bhk=None, budget=None):
         """Select matching PDF pages, then only passages relevant to the question."""

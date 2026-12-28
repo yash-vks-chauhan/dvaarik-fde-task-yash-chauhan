@@ -277,3 +277,227 @@ def test_claude_contract(monkeypatch):
 
     monkeypatch.setattr(httpx, "post", post)
     assert Model().decide({}).action == "handover_to_human"
+
+
+@pytest.mark.parametrize(
+    "sentence,lang,confirm",
+    [
+        ("Book a visit at Orchard on Saturday at 11 AM", "en", "yes"),
+        ("मुझे शनिवार को सुबह 11 बजे ऑर्चर्ड में साइट विज़िट करनी है", "hi", "हाँ"),
+        ("Mujhe Orchard mein Saturday ko 11 baje visit karna hai", "mix", "haan"),
+        ("శనివారం ఆర్చర్డ్ సైట్ చూడాలి 11 AM", "te", "అవును"),
+    ],
+)
+def test_four_full_bookings(client, sentence, lang, confirm):
+    a = chat(client, sentence)
+    assert a["language"] == lang
+    chat(client, "Meera")
+    assert chat(client, "9000000001")["action"] == "review"
+    result = chat(client, confirm)
+    assert result["action"] == "book_site_visit" and result["language"] == lang
+    visit = admin(client)["visits"][0]
+    assert (visit["project"], visit["date"], visit["time"]) == (
+        "Orchard",
+        "2030-01-05",
+        "11:00",
+    )
+
+
+def test_side_question_does_not_change_booking(client):
+    assert request_visit(client)["action"] == "review"
+    result = chat(client, "How much does a 2 BHK at Orchard cost?")
+    assert result["sources"][0]["project"] == "Orchard"
+    assert result["action"] == "review"
+    assert chat(client, "yes")["action"] == "book_site_visit"
+    assert admin(client)["visits"][0]["project"] == "Lakeview"
+
+
+def test_edit_and_cancel(client):
+    request_visit(client)
+    edited = chat(client, "Make it 4:15 PM instead")
+    assert "04:15 PM" in edited["reply"]
+    assert not admin(client)["visits"]
+    chat(client, "cancel")
+    chat(client, "yes")
+    assert not admin(client)["visits"]
+
+
+def test_repair_invalid_date(client):
+    request_visit(client)
+    chat(client, "Change to 2030-02-31")
+    assert chat(client, "yes")["action"] != "book_site_visit"
+    assert not admin(client)["visits"]
+    assert chat(client, "March 5, 2030")["action"] == "review"
+    chat(client, "yes")
+    assert admin(client)["visits"][0]["date"] == "2030-03-05"
+
+
+def test_budget_carries_into_lead(client):
+    assert [r["project"] for r in chat(client, "2 BHK under 60 lakh?")["sources"]] == [
+        "Orchard"
+    ]
+    chat(client, "Save my preferences")
+    chat(client, "Asha")
+    chat(client, "9000000001")
+    assert chat(client, "2 months")["action"] == "save_lead"
+    lead = admin(client)["leads"][0]
+    assert lead["budget"] == "60.0 lakh" and lead["location"] == "Tellapur"
+    assert lead["score"] == "hot" and lead["source"] == "chat"
+
+
+def test_comparison_and_follow_up(client):
+    r = chat(client, "Compare Lakeview and Orchard")
+    assert [h["page"] for h in r["sources"]] == [1, 2]
+    assert "68-75" in chat(client, "2 BHK prices at Kondapur?")["reply"]
+    s = chat(client, "What about Tellapur?")
+    assert "55-62" in s["reply"] and "73-82" not in s["reply"]
+
+
+def test_unknown_development(client):
+    r = chat(client, "What is the 2 BHK price at Moonstone?")
+    assert r["sources"] == [] and "lakh" not in r["reply"]
+    assert chat(client, "yes")["action"] == "handover_to_human"
+
+
+def test_rollback_includes_slot(client, monkeypatch):
+    delivery = client.app.state.delivery
+    request_visit(client)
+
+    def broken(*args):
+        raise RuntimeError("queue unavailable")
+
+    monkeypatch.setattr(delivery, "queue", broken)
+    with pytest.raises(RuntimeError):
+        chat(client, "yes")
+    assert admin(client)["visits"] == [] and admin(client)["events"] == []
+
+
+def test_worker_recovers_after_restart(tmp_path):
+    url = "sqlite:///" + str(tmp_path / "resume.db")
+    app = create_app(url, Fake(), {"secret": "fixture"}, token="", worker=False)
+    with app.state.engine.begin() as conn:
+        app.state.delivery.queue(conn, "lead.hot", {"id": "abc"})
+    engine = db.database(url)
+    new_worker = db.Delivery(engine, secret="fixture")
+    with ThreadPoolExecutor(3) as workers:
+        list(workers.map(lambda _: new_worker.flush(), range(3)))
+    with engine.connect() as conn:
+        event = conn.execute(db.events.select()).one()
+    assert event.status == "captured" and event.attempts == 1
+    engine.dispose()
+    app.state.engine.dispose()
+
+
+def test_ollama_contract(monkeypatch):
+    monkeypatch.setenv("OLLAMA_MODEL", "local")
+
+    def post(url, **kwargs):
+        assert kwargs["json"]["format"]["properties"]["action"]
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={
+                "message": {
+                    "content": json.dumps({"action": "answer", "topic": "Parking"})
+                }
+            },
+        )
+
+    monkeypatch.setattr(httpx, "post", post)
+    assert Model().decide({}).topic == "Parking"
+
+
+def test_unavailable_model(monkeypatch):
+    monkeypatch.setenv("OLLAMA_MODEL", "local")
+    monkeypatch.setattr(httpx, "post", Mock(side_effect=httpx.ReadTimeout("timed out")))
+    assert Model().decide({}) is None
+
+
+def test_model_selected_tool(tmp_path):
+    model = Fake()
+    model.decide = lambda context: Decision(action="book_site_visit")
+    with TestClient(
+        create_app(
+            "sqlite:///" + str(tmp_path / "tool.db"), model, {}, token="", worker=False
+        )
+    ) as c:
+        result = chat(c, "Could I drop by tomorrow at 2 PM?")
+        assert result["choices"] == list(Brochure().pages)
+        assert not admin(c)["visits"]
+
+
+def test_verified_receiver(client, monkeypatch):
+    import threading
+
+    from scripts import receiver
+
+    monkeypatch.setattr(receiver, "SECRET", "test-only")
+    server = receiver.HTTPServer(("127.0.0.1", 0), receiver.Receiver)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    client.app.state.delivery.url = url
+    try:
+        request_visit(client)
+        chat(client, "yes")
+        chat(client, "Save my preferences, 80 lakh, Kondapur, 2 months")
+        incoming = httpx.get(url).json()
+        assert {r["payload"]["event"] for r in incoming} == {"visit.booked", "lead.hot"}
+        assert all(r["verified"] for r in incoming)
+        assert all(r["status"] == "delivered" for r in admin(client)["events"])
+        assert httpx.post(url, json={}).status_code == 403
+    finally:
+        server.shutdown()
+        worker.join()
+        server.server_close()
+        receiver.recent.clear()
+
+
+def test_amenity_search(client):
+    result = chat(client, "Which projects have a pool?")
+    assert [h["project"] for h in result["sources"]] == ["Lakeview", "Skyline"]
+    assert not chat(client, "Does Orchard have a pool?")["sources"]
+
+
+def test_condensed_booking(client):
+    chat(client, "What does Lakeview cost?")
+    chat(client, "Saturday 11 AM")
+    assert chat(client, "Maya, 9000000003")["action"] == "review"
+    assert chat(client, "Yes")["action"] == "book_site_visit"
+
+
+def test_retrieval_precedes_model(tmp_path):
+    fake = Fake()
+    fake.decide = Mock(return_value=Decision(action="answer", topic="Amenities"))
+    with TestClient(
+        create_app(
+            "sqlite:///" + str(tmp_path / "b.db"), fake, {}, token="", worker=False
+        )
+    ) as c:
+        r = chat(c, "What is available to residents at Skyline?")
+        assert "coworking" in r["reply"]
+        pages = fake.decide.call_args.args[0]["catalog"]
+        assert list(pages) == ["Skyline"] and pages["Skyline"]["page"] == 3
+        chat(c, "My number is 9000000003")
+        fake.decide.assert_called_once()
+
+
+def test_invalid_ad_not_saved(client):
+    for name, phone in [("", "9000000001"), ("Asha", "invalid1234")]:
+        r = client.post(
+            "/leads/inbound",
+            json={"name": name, "phone": phone, "source": "Ad", "project": "Skyline"},
+        )
+        assert r.status_code == 422
+    assert not admin(client)["leads"]
+
+
+def test_session_survives_restart(tmp_path):
+    url = "sqlite:///" + str(tmp_path / "persist.db")
+    with TestClient(create_app(url, Fake(), {}, token="", worker=False)) as c:
+        request_visit(c)
+    with TestClient(create_app(url, Fake(), {}, token="", worker=False)) as c:
+        assert chat(c, "yes")["action"] == "book_site_visit"
+    with TestClient(create_app(url, Fake(), {}, token="", worker=False)) as c:
+        assert len(admin(c)["visits"]) == 1
+        assert len(admin(c)["events"]) == 1

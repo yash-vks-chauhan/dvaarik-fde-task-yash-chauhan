@@ -1,8 +1,9 @@
 """Rebuild the fictional, self-contained Sunrise Homes brochure."""
 
 from pathlib import Path
-from reportlab.pdfgen.canvas import Canvas
+
 from reportlab.lib.colors import HexColor
+from reportlab.pdfgen.canvas import Canvas
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = [
@@ -52,7 +53,7 @@ def generate(target, data=DATA):
 
         box(0, 0, 595, 842, "#FAF7EF")
         label(42, 794, "SUNRISE   /   HOMES", 12, "Helvetica-Bold")
-        label(416, 794, "HYDERABAD    0%d / 03" % page, 10)
+        label(416, 794, f"HYDERABAD    {page:02d} / 03", 10)
         box(42, 576, 511, 189, ink)
         c.setFillColor(HexColor("#F7C782"))
         c.circle(445, 690, 46, stroke=0, fill=1)

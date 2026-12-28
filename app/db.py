@@ -92,7 +92,23 @@ def database(url):
         else {"connect_args": {"timeout": 12}}
     )
     engine = create_engine(url, **args)
-    meta.create_all(engine)
+    if engine.dialect.name == "sqlite":
+        # Keep savepoints inside the actual transaction, even before the first write.
+        from sqlalchemy import event
+
+        @event.listens_for(engine, "connect")
+        def configure_sqlite(conn, _record):
+            conn.isolation_level = None
+
+        @event.listens_for(engine, "begin")
+        def start_sqlite(conn):
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+
+    with engine.begin() as conn:
+        if engine.dialect.name == "postgresql":
+            # Concurrent cold starts can race on first CREATE TABLE.
+            conn.exec_driver_sql("SELECT pg_advisory_xact_lock(9236402)")
+        meta.create_all(conn)
     return engine
 
 
@@ -142,6 +158,11 @@ class Delivery:
             )
 
         with self.engine.begin() as conn:
+            conn.execute(
+                update(events)
+                .where(ready(), events.c.attempts >= 4)
+                .values(status="failed")
+            )
             batch = (
                 conn.execute(
                     select(events).where(ready()).order_by(events.c.due).limit(12)
@@ -220,6 +241,15 @@ def book_site_visit(conn, delivery, *, name, phone, project, date, time):
                 time=slot.strftime("%H:%M"),
             )
     except IntegrityError:
+        collision = conn.scalar(
+            select(visits.c.id).where(
+                visits.c.project == project,
+                visits.c.date == slot.date().isoformat(),
+                visits.c.time == slot.strftime("%H:%M"),
+            )
+        )
+        if not collision:
+            raise
         return "occupied", None
     delivery.queue(conn, "visit.booked", visit)
     return "booked", visit
