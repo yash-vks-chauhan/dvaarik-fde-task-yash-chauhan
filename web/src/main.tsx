@@ -1,0 +1,123 @@
+import {useState,useRef,useEffect} from 'react'
+import {createRoot} from 'react-dom/client'
+import {languages, useVoice, type Language} from './voice'
+import {ArrowUp,AudioLines,BookOpen,CalendarDays,ChevronDown,Headphones,MessageCircle,Mic,Plus,RefreshCw,Square,Sunrise,Users,Volume2,VolumeX,Webhook,ArrowUpRight,Home} from 'lucide-react'
+import './style.css'
+
+type Info={projects:string[],model:string,remote:boolean,protected:boolean}
+type Turn={reply:string,language:Language,choices?:string[],model?:string,sources?:{page:number,project:string}[],action?:string,mine?:boolean}
+const prompts={
+ en:["Compare projects","Show 2 BHK prices","Book a site visit"],
+ hi:["प्रोजेक्ट दिखाएँ","2 BHK की कीमत","साइट विज़िट बुक करें"],
+ mix:["Projects dikhao","2 BHK ka price kya hai?","Visit book karo"],
+ te:["ప్రాజెక్ట్ వివరాలు","2 BHK ధర ఎంత?","సైట్ సందర్శన"]
+}
+const welcome={
+ en:"What can I help you find?",hi:"आप कैसा घर ढूँढ रहे हैं?",mix:"Kaisa ghar chahiye?",te:"ఎలాంటి ఇల్లు కావాలి?"
+}
+const intro={
+ en:"Explore our three Hyderabad communities, compare prices or plan a visit.",
+ hi:"हैदराबाद में हमारे तीन प्रोजेक्ट देखें, कीमतें जानें या साइट विज़िट बुक करें।",
+ mix:"Hyderabad ke teen projects dekhiye, prices compare kijiye ya visit book kijiye.",
+ te:"హైదరాబాద్‌లో మా మూడు ప్రాజెక్టులను చూడండి, ధరలు తెలుసుకోండి లేదా సందర్శన బుక్ చేసుకోండి."
+}
+const storage='sunrise-desk-v1'
+function App(){
+ const admin=location.pathname==='/admin'
+ const [info,setInfo]=useState<Info>()
+ useEffect(()=>{fetch('/api/info').then(r=>r.json()).then(setInfo).catch(()=>{})},[])
+ return <><header><a className="brand" href="/"><Sunrise size={30}/>Sunrise Homes</a>
+ <nav><a aria-current={!admin?'page':undefined} href="/"><MessageCircle/>Front desk</a>
+ <a aria-current={admin?'page':undefined} href="/admin"><Users/>Admin</a></nav>
+ <a className="pdf" href="/brochure.pdf" target="_blank" rel="noreferrer"><BookOpen/>Brochure <ArrowUpRight/></a></header>
+ {admin?<Admin info={info}/>:<Desk/>}</>
+}
+function Desk(){
+ const [memory]=useState(()=>JSON.parse(sessionStorage.getItem(storage)||"{}"))
+ const [sid,session]=useState<string>(()=>memory.sid||crypto.randomUUID())
+ const [items,show]=useState<Turn[]>(memory.items||[])
+ const [lang,change]=useState<Language>(memory.lang||'en')
+ const [text,set]=useState(""), [busy,wait]=useState(false)
+ const [error,fail]=useState("")
+ const input=useRef<HTMLInputElement>(null)
+ const scroll=useRef<HTMLDivElement>(null)
+ const voice=useVoice(lang,(s)=>{set(s);input.current?.focus()})
+ useEffect(()=>{sessionStorage.setItem(storage,JSON.stringify({sid,items:items.slice(-80),lang}))
+ if(scroll.current)scroll.current.scrollTop=scroll.current.scrollHeight},[items,sid,lang,busy])
+ async function send(value:string){
+   const s=value.trim()
+   if(!s||busy)return
+   fail("");voice.warn("");wait(true);set("")
+   show(a=>[...a,{mine:true,reply:s,language:lang}])
+   try{
+    const r=await fetch("/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({session_id:sid,message:s,language:lang})})
+    if(!r.ok)throw Error()
+    const turn:Turn=await r.json()
+    show(a=>[...a,turn]);change(turn.language)
+    if(voice.enabled)voice.speak(turn.reply,turn.language)
+   }catch{fail("No reply received. Check your connection and try again.");set(s);show(a=>a.slice(0,-1))}
+   finally{wait(false);input.current?.focus()}
+ }
+ return <main className="desk">
+ <div className="tools"><div><span className="dot"/>Sunrise assistant</div><div>
+ <label><select aria-label="Conversation language" value={lang} onChange={e=>change(e.target.value as Language)}>{Object.entries(languages).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select><ChevronDown/></label>
+ <button className="icon" title={voice.enabled?"Mute replies":"Read replies aloud"} onClick={voice.mute}>{voice.enabled?<Volume2/>:<VolumeX/>}</button>
+ <button className="icon" disabled={busy||voice.listening} title="New conversation" onClick={()=>{window.speechSynthesis?.cancel();show([]);set("");session(crypto.randomUUID());fail("");voice.warn("")}}><Plus/></button>
+ </div></div>
+ <div className="stream" ref={scroll} aria-live="polite">
+ {!items.length?<section className="welcome">
+ <div className="art" aria-hidden="true"><Sunrise size={64}/></div>
+ <h1>{welcome[lang]}</h1><p>{intro[lang]}</p>
+ <div className="suggest">{prompts[lang].map((p,i)=><button key={p} onClick={()=>send(p)}>{[<Home/>,<BookOpen/>,<CalendarDays/>][i]}{p}</button>)}</div></section>:
+ <div className="thread">{items.map((it,i)=><article key={i} className={it.mine?'buyer':'bot'}>
+ {!it.mine&&<div className="by"><Sunrise/> Sunrise · {it.model}</div>}
+ <div className={'bubble '+(it.action||'')}>{it.reply}</div>
+ {!!it.sources?.length&&<div className="sources">{it.sources.map(h=><a key={h.page} href={"/brochure.pdf#page="+h.page} target="_blank" rel="noreferrer"><BookOpen/>{h.project} · p. {h.page}</a>)}</div>}
+ {i===items.length-1&&it.choices?.map(c=><button className="chip" key={c} onClick={()=>send(c)}>{c}</button>)}
+ </article>)}{busy&&<span className="thinking">Checking…</span>}</div>}
+ </div>
+ <footer>{(voice.warning||error||voice.listening)&&<p role="status">{voice.listening?"Listening…":error||voice.warning}</p>}
+ <form onSubmit={e=>{e.preventDefault();send(text)}}>
+ <button type="button" className={voice.listening?"listening":"talk"} aria-label={voice.listening?"Stop listening":"Talk"} disabled={busy} onClick={voice.toggle}>{voice.listening?<Square/>:<Mic/>}</button>
+ <input aria-label="Message" ref={input} maxLength={900} value={text} onChange={e=>set(e.target.value)} placeholder="Ask about a home or a site visit…" />
+ <button className="send" aria-label="Send message" disabled={!text.trim()||busy||voice.listening}><ArrowUp/></button></form>
+ <small>Fictional demo · Use made-up contact details only</small></footer></main>
+}
+
+type Row=Record<string,string>
+const sections={leads:{name:"Leads",icon:Users,cols:["name","phone","project","score","source","budget","location","timeline","follow_up"]},
+visits:{name:"Visits",icon:CalendarDays,cols:["project","date","time","name","phone"]},
+handovers:{name:"Handovers",icon:Headphones,cols:["reason","message","name","phone","project"]},
+events:{name:"Webhooks",icon:Webhook,cols:["kind","status","attempts","signature","body"]}}
+type Tab=keyof typeof sections
+function Admin({info}:{info?:Info}){
+ const [token,key]=useState(sessionStorage.getItem("staff")||"")
+ const [data,load]=useState<Record<Tab,Row[]>>(),[tab,open]=useState<Tab>("leads")
+ const [err,fail]=useState(""),[locked,lock]=useState(false),[show,add]=useState(false)
+ async function refresh(){
+  try{
+    const r=await fetch("/api/admin",{headers:{Authorization:"Bearer "+token},cache:'no-store'})
+    if(r.status===401){lock(true);fail(token?"Check the staff token.":"");return}
+    if(!r.ok)throw Error()
+    load(await r.json());lock(false);fail("");sessionStorage.setItem("staff",token)
+  }catch{fail("Couldn’t load records. Try again.")}
+ }
+ useEffect(()=>{void refresh()},[])
+ async function inbound(form:HTMLFormElement){
+ const r=await fetch("/leads/inbound",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.fromEntries(new FormData(form)))})
+ if(!r.ok){fail("Use a fictional 10-digit Indian mobile number and a listed project.");return}
+ add(false);open("leads");await refresh()
+ }
+ const sel=sections[tab]
+ return <main className="admin"><div className="heading"><h1>Front desk activity</h1>{!locked&&<div><button title="Refresh" onClick={refresh}><RefreshCw/></button><button onClick={()=>add(!show)}><Plus/>Ad lead</button></div>}</div>
+ {err&&<p role="alert">{err}</p>}
+ {locked?<form onSubmit={e=>{e.preventDefault();refresh()}}><input placeholder="Staff access token" aria-label="Staff access token" type="password" value={token} onChange={e=>key(e.target.value)}/><button>Unlock</button></form>:
+ <>
+ {show&&<form onSubmit={e=>{e.preventDefault();inbound(e.currentTarget)}}>
+ <input name="name" required placeholder="Fictional name"/><input name="phone" required placeholder="Demo phone"/><select name="project">{info?.projects.map(p=><option key={p}>{p}</option>)}</select>
+ <input name="source" placeholder="Ad source" required/><button>Save lead</button></form>}
+ <div className="tabs">{(Object.keys(sections) as Tab[]).map(t=>{const {name,icon:Icon}=sections[t];return <button key={t} aria-pressed={tab===t} onClick={()=>open(t)}><Icon/>{name}<b>{data?.[t].length??'—'}</b></button>})}</div>
+ <h2>{sel.name} {tab==="visits"&&"· IST"}{tab==="events"&&!info?.remote&&"· Local capture"}</h2>
+ {data?.[tab].length?<div className="records">{data[tab].map(r=><section className="record" key={r.id}>{sel.cols.map(c=>r[c]!=null&&<div className={c} key={c}><small>{c==="signature"?"X-Signature":c.replace("_"," ")}</small><span>{r[c]}</span></div>)}</section>)}</div>:<p className="empty">{data?"No "+sel.name.toLowerCase()+" yet.":"Loading…"}</p>}</>}</main>
+}
+createRoot(document.getElementById('root')!).render(<App/>)
