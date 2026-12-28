@@ -1,0 +1,211 @@
+import logging
+import os
+import re
+import secrets
+import threading
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, Header, HTTPException, BackgroundTasks
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select, update
+
+from . import db
+from .agent import respond
+from .brochure import Brochure, PDF
+from .model import Model
+from .parse import PHONE
+
+BASE = Path(__file__).resolve().parents[1]
+load_dotenv(BASE / ".env")
+WEB = BASE / "web/dist"
+
+
+class Message(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    language: str | None = Field(None, pattern=r"^(en|hi|mix|te)$")
+    session_id: str = Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_.:-]+$")
+    message: str = Field(min_length=1, max_length=900)
+
+
+class AdLead(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=70)
+    phone: str = Field(min_length=10, max_length=18)
+    project: str = Field(min_length=1, max_length=60)
+    source: str = Field(min_length=1, max_length=50)
+
+
+def create_app(url=None, model=None, delivery_options=None, token=None, worker=True):
+    hosted = bool(os.getenv("VERCEL"))
+    url = url or os.getenv("DATABASE_URL")
+    if hosted and not url:
+        raise RuntimeError("A hosted deployment requires PostgreSQL")
+    engine = db.database(url or "sqlite:///sunrise.db")
+    model = model or Model()
+    token = os.getenv("ADMIN_TOKEN", "") if token is None else token
+    book = Brochure()
+    delivery = db.Delivery(
+        engine,
+        **(
+            delivery_options
+            if delivery_options is not None
+            else {
+                "url": os.getenv("CRM_WEBHOOK_URL", ""),
+                "secret": os.getenv("WEBHOOK_SECRET", ""),
+            }
+        ),
+    )
+    stop = threading.Event()
+    locks = [threading.Lock() for _ in range(64)]
+
+    def process():
+        while not stop.wait(1):
+            try:
+                delivery.flush()
+            except Exception as e:
+                logging.warning("Outbox paused: %s", type(e).__name__)
+
+    @asynccontextmanager
+    async def lifespan(_):
+        if worker and not hosted:
+            thread = threading.Thread(target=process, daemon=True)
+            thread.start()
+        yield
+        stop.set()
+        if worker and not hosted:
+            thread.join(timeout=5)
+        engine.dispose()
+
+    api = FastAPI(title="Sunrise Homes", lifespan=lifespan)
+    api.state.engine = engine
+    api.state.delivery = delivery
+
+    def protect(authorization):
+        if (hosted and not token) or (
+            token
+            and not secrets.compare_digest(
+                (authorization or "").encode(), f"Bearer {token}".encode()
+            )
+        ):
+            raise HTTPException(401, "Enter the staff access token.")
+
+    def send():
+        delivery.flush()
+        # Serverless runtimes cannot rely on the lifespan worker staying alive.
+        if hosted and delivery.url:
+            for delay in (1, 2, 4):
+                time.sleep(delay)
+                delivery.flush()
+
+    @api.get("/api/info")
+    def info():
+        return {
+            "model": model.name,
+            "projects": list(book.pages),
+            "remote": bool(delivery.url),
+            "protected": bool(token or hosted),
+        }
+
+    @api.get("/brochure.pdf")
+    def pdf():
+        return FileResponse(PDF, media_type="application/pdf")
+
+    @api.post("/chat")
+    def chat(data: Message, background: BackgroundTasks):
+        sid = data.session_id
+        with locks[hash(sid) % len(locks)]:
+            with engine.connect() as conn:
+                row = conn.execute(
+                    select(db.sessions).where(db.sessions.c.id == sid)
+                ).first()
+            state = row.state if row and time.time() - row.updated < 86400 else {}
+            if data.language: state["lang"]=data.language
+            context = {
+                "today": db.now().date().isoformat(),
+                "weekday": db.now().strftime("%A"),
+                "catalog": book.pages,
+                "waiting": state.get("waiting"),
+                "language": state.get("lang"),
+                "message": data.message,
+            }
+            guess = model.decide(context)
+            with engine.begin() as conn:
+                answer = respond(conn, delivery, book, state, data.message, guess)
+                answer["model"] = model.name if guess else "Guide"
+                if row:
+                    changed = conn.execute(
+                        update(db.sessions)
+                        .where(
+                            db.sessions.c.id == sid,
+                            db.sessions.c.updated == row.updated,
+                        )
+                        .values(state=state, updated=time.time())
+                    )
+                    if not changed.rowcount:
+                        raise HTTPException(
+                            409, "Another message arrived. Please try again."
+                        )
+                else:
+                    conn.execute(
+                        db.sessions.insert().values(
+                            id=sid, state=state, updated=time.time()
+                        )
+                    )
+        if answer["action"] in ("book_site_visit", "save_lead"):
+            background.add_task(send)
+        return answer
+
+    @api.post("/leads/inbound", status_code=201)
+    def inbound(ad: AdLead):
+        match = re.fullmatch(PHONE, ad.phone)
+        project = next(
+            (k for k in book.pages if k.casefold() == ad.project.casefold()), None
+        )
+        if not match or not project:
+            raise HTTPException(
+                422, "Choose a listed project and a valid Indian mobile number."
+            )
+        follow = f"Hi {ad.name}! Thanks for asking about {project} at Sunrise Homes. Would you like the brochure or a site visit? We’re open Monday to Saturday, 10 AM to 6 PM IST."
+        with engine.begin() as conn:
+            return db.save_lead(
+                conn,
+                delivery,
+                name=ad.name,
+                phone=match[1].replace(" ", "").replace("-", ""),
+                project=project,
+                source=ad.source,
+                score="cold",
+                location=book.pages[project]["Location"].split(",")[0],
+                budget=None,
+                timeline=None,
+                follow_up=follow,
+            )
+
+    @api.get("/api/admin")
+    def admin(authorization: str | None = Header(default=None)):
+        protect(authorization)
+        with engine.connect() as conn:
+            return {
+                table.name: [
+                    dict(r)
+                    for r in conn.execute(
+                        select(table).order_by(table.c.created.desc()).limit(100)
+                    ).mappings()
+                ]
+                for table in (db.leads, db.visits, db.handovers, db.events)
+            }
+
+    if (WEB / "assets").is_dir():
+        api.mount("/assets", StaticFiles(directory=WEB / "assets"))
+
+    @api.get("/")
+    @api.get("/admin")
+    def home():
+        return FileResponse(WEB / "index.html")
+
+    return api
