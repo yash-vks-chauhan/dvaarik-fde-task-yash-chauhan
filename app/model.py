@@ -67,7 +67,7 @@ class Model:
                     timeout=18,
                     headers={"x-api-key": self.key, "anthropic-version": "2023-06-01"},
                     json={
-                        "model": os.environ.get("CLAUDE_MODEL") or "claude-haiku-4-5",
+                        "model": os.environ.get("CLAUDE_MODEL") or "claude-haiku-5-5",
                         "max_tokens": 420,
                         "system": PROMPT,
                         "messages": [{"role": "user", "content": content}],

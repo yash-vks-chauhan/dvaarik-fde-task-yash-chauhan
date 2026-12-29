@@ -262,8 +262,10 @@ def test_model_cannot_forge_visit(tmp_path):
 
 def test_claude_contract(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "fake")
+    monkeypatch.delenv("CLAUDE_MODEL", raising=False)
 
     def post(url, **kw):
+        assert kw["json"]["model"] == "claude-haiku-5-5"
         assert kw["json"]["tools"][0]["name"] == "route_request"
         return httpx.Response(
             200,
@@ -277,6 +279,48 @@ def test_claude_contract(monkeypatch):
 
     monkeypatch.setattr(httpx, "post", post)
     assert Model().decide({}).action == "handover_to_human"
+
+
+@pytest.mark.parametrize(
+    "question,lang",
+    [
+        ("Compare projects", "en"),
+        ("प्रोजेक्ट की तुलना करें", "hi"),
+        ("Projects compare karo", "mix"),
+        ("ప్రాజెక్టులను పోల్చండి", "te"),
+    ],
+)
+def test_chart_matches_cited_homes(client, question, lang):
+    answer = chat(client, question)
+    assert answer["language"] == lang
+    chart = answer["comparison"]
+    assert len(chart["rows"]) == 6
+    assert chart["follow_up"] and answer["reply"].endswith(chart["follow_up"])
+    for row in chart["rows"]:
+        line = (
+            f"{row['bhk']} BHK / {row['sqft']:,} sq ft / "
+            f"INR {row['min_lakh']}-{row['max_lakh']} lakh"
+        )
+        hit = next(s for s in answer["sources"] if s["project"] == row["project"])
+        assert hit["location"].startswith(row["area"]) and line in hit["passages"]
+
+
+def test_chart_respects_filters_and_preserves_fallback(client):
+    answer = chat(client, "Compare 2 BHK prices")
+    assert [r["project"] for r in answer["comparison"]["rows"]] == [
+        "Orchard",
+        "Lakeview",
+    ]
+    for question in ("Where is Orchard?", "Compare villas", "Lakeview 2 BHK price"):
+        assert "comparison" not in chat(client, question)
+    assert "comparison" not in chat(client, "Compare projects with a pool")
+
+
+def test_chart_skips_incomplete_or_unlisted_prices():
+    from app.answers import comparison_rows
+
+    hit = {"project": "Demo", "location": "City", "passages": ["Price on request"]}
+    assert comparison_rows([hit, hit]) == []
 
 
 @pytest.mark.parametrize(

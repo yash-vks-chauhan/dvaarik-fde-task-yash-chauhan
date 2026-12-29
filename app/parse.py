@@ -42,7 +42,7 @@ TOPICS = {
     + BEDROOM
     + r"|pric(?:e|ing)|cost|₹|inr|size|sq ft|budget|under \d|lakh|flat options|kitn[aei]|कीमत|प्राइस|क़ीमत|दाम|लाख|भाव|ప్రైస్|ధర|బడ్జెట్|entha|అడుగులు",
     "Location": r"where|location|address|कहाँ|कहां|लोकेशन|ఎక్కడ|ekkada|kahan|kidhar",
-    "Overview": r"compare|properties|homes|projects?|show homes|overview|tell me about|options|list homes|परियोजना|प्रोजेक्ट|ప్రాజెక్ట",
+    "Overview": r"compare|\bvs\b|versus|properties|homes|projects?|show homes|overview|tell me about|options|list homes|परियोजना|प्रोजेक्ट|तुलना|ప్రాజెక్ట|పోల్చ",
     "Greeting": r"^(hi|hello|hey|नमस्ते|namaste|నమస్కారం)[!. ]*$",
 }
 DAYS = [

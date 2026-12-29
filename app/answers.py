@@ -4,6 +4,34 @@ import re
 
 from .parse import AMENITIES, CHEAPEST, SIZE
 
+HOME = re.compile(r"(\d+) BHK / ([\d,]+) sq ft / INR (\d+)-(\d+) lakh")
+
+
+def comparison_rows(hits):
+    """Chart only complete, comparable ranges from the exact cited PDF rows."""
+    if len(hits) < 2:
+        return []
+    rows = []
+    for hit in hits:
+        for line in hit["passages"]:
+            match = HOME.fullmatch(line)
+            if not match:
+                return []
+            bhk, sqft, low, high = (int(x.replace(",", "")) for x in match.groups())
+            if not (bhk > 0 and sqft > 0 and 0 < low <= high):
+                return []
+            rows.append(
+                {
+                    "project": hit["project"],
+                    "area": hit["location"].split(",")[0],
+                    "bhk": bhk,
+                    "sqft": sqft,
+                    "min_lakh": low,
+                    "max_lakh": high,
+                }
+            )
+    return sorted(rows, key=lambda r: (r["bhk"], r["min_lakh"]))
+
 
 def lowest_prices(book, hits):
     if not hits:

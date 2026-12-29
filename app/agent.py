@@ -2,7 +2,7 @@ import re
 from datetime import datetime
 
 from . import db
-from .answers import select_facts
+from .answers import comparison_rows, select_facts
 from .brochure import across_projects
 from .intent import CANCEL, DECLINE_VISIT, LEAD, NO, VISIT, YES, change_phone, handover
 from .localize import passage
@@ -273,16 +273,19 @@ def respond(conn, delivery, book, state, raw, guess, *, spoken_language=None):
             desc += "\n" + "\n".join(passage(x, lang) for x in hit["passages"])
         paragraphs.append(desc)
     answer = msg("matches") + "\n\n" + "\n\n".join(paragraphs)
-    if declined:
-        return result(answer, sources=hits)
-    if not flow:
+    if not flow and not declined:
         state["offer"] = "visit"
-    elif waiting == "confirm":
+    elif not declined and waiting == "confirm":
         return result(
             answer + "\n\n" + msg("review") + "\n" + display(state["review"]),
             "review",
             sources=hits,
             choices=[msg("confirm"), msg("stop")],
         )
-    end = msg(waiting) if flow and waiting else msg("ask")
-    return result(answer + "\n\n" + end, sources=hits)
+    end = "" if declined else msg(waiting) if flow and waiting else msg("ask")
+    response = result(answer + ("\n\n" + end if end else ""), sources=hits)
+    if not flow and topic in ("Homes", "Overview"):
+        rows = comparison_rows(hits)
+        if rows:
+            response["comparison"] = {"rows": rows, "follow_up": end}
+    return response

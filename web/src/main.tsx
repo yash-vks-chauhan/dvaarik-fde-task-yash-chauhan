@@ -1,16 +1,17 @@
 import {useState,useRef,useEffect} from 'react'
 import {createRoot} from 'react-dom/client'
 import {languages, useVoice, type Language} from './voice'
+import {Comparison, type ComparisonData} from './Comparison'
 import {ArrowUp,BookOpen,CalendarDays,Headphones,MessageCircle,Mic,Plus,RefreshCw,Square,Sunrise,Users,Volume2,VolumeX,Webhook,ArrowUpRight,Home} from 'lucide-react'
 import './style.css'
 
 type Info={local_voice:boolean,projects:string[],model:string,remote:boolean,protected:boolean}
-type Turn={reply:string,language:Language,choices?:string[],model?:string,sources?:{page:number,project:string}[],action?:string,mine?:boolean}
+type Turn={reply:string,language:Language,choices?:string[],model?:string,sources?:{page:number,project:string}[],action?:string,mine?:boolean,comparison?:ComparisonData}
 const prompts={
  en:["Compare projects","Show 2 BHK prices","Book a site visit"],
- hi:["प्रोजेक्ट दिखाएँ","2 BHK की कीमत","साइट विज़िट बुक करें"],
- mix:["Projects dikhao","2 BHK ka price kya hai?","Visit book karo"],
- te:["ప్రాజెక్ట్ వివరాలు","2 BHK ధర ఎంత?","సైట్ సందర్శన"]
+ hi:["प्रोजेक्ट की तुलना करें","2 BHK की कीमत","साइट विज़िट बुक करें"],
+ mix:["Projects compare karo","2 BHK ka price kya hai?","Visit book karo"],
+ te:["ప్రాజెక్టులను పోల్చండి","2 BHK ధర ఎంత?","సైట్ సందర్శన"]
 }
 const welcome={
  en:"What can I help you find?",hi:"आप कैसा घर ढूँढ रहे हैं?",mix:"Kaisa ghar chahiye?",te:"ఎలాంటి ఇల్లు కావాలి?"
@@ -48,7 +49,10 @@ function Desk({localVoice}:{localVoice:boolean}){
  const dictated=useRef(false)
  const voice=useVoice(lang,(s)=>{dictated.current=true;set(s);input.current?.focus()},localVoice)
  useEffect(()=>{sessionStorage.setItem(storage,JSON.stringify({sid,items:items.slice(-80),lang}))
- if(scroll.current)scroll.current.scrollTop=scroll.current.scrollHeight},[items,sid,lang,busy])
+ if(!scroll.current)return
+ const comparison=scroll.current.querySelector('.bot:last-child .comparison')
+ if(comparison)comparison.closest('article')?.scrollIntoView({block:'nearest'})
+ else scroll.current.scrollTop=scroll.current.scrollHeight},[items,sid,lang,busy])
  async function send(value:string, spoken=false){
    const s=value.trim()
    if(!s||busy||voice.listening)return
@@ -77,7 +81,10 @@ function Desk({localVoice}:{localVoice:boolean}){
  <div className="suggest">{prompts[lang].map((p,i)=><button key={p} onClick={()=>send(p)}>{[<Home/>,<BookOpen/>,<CalendarDays/>][i]}{p}</button>)}</div></section>:
  <div className="thread">{items.map((it,i)=><article key={i} className={it.mine?'buyer':'bot'}>
  {!it.mine&&<div className="by"><Sunrise/> Sunrise · {it.model}</div>}
- <div className={'bubble '+(it.action||'')}>{it.reply}</div>
+ {it.comparison ? <>
+   <Comparison data={it.comparison} language={it.language} reply={it.reply}/>
+   {it.comparison.follow_up && <div>{it.comparison.follow_up}</div>}
+ </> : <div className={'bubble '+(it.action||'')}>{it.reply}</div>}
  {!!it.sources?.length&&<div className="sources">{it.sources.map(h=><a key={h.page} href={"/brochure.pdf#page="+h.page} target="_blank" rel="noreferrer"><BookOpen/>{h.project} · p. {h.page}</a>)}</div>}
  {i===items.length-1&&it.choices?.map(c=><button className="chip" key={c} onClick={()=>send(c)}>{c}</button>)}
  </article>)}{busy&&<span className="thinking">Checking…</span>}</div>}
