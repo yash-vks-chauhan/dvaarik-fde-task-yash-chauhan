@@ -6,6 +6,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
@@ -31,6 +32,7 @@ class Message(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     language: str | None = Field(None, pattern=r"^(en|hi|mix|te)$")
     spoken: bool = False
+    edit: Literal["project", "date", "time", "name", "phone"] | None = None
     session_id: str = Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_.:-]+$")
     message: str = Field(min_length=1, max_length=900)
 
@@ -50,6 +52,7 @@ def create_app(
     token=None,
     worker=True,
     recognizer=None,
+    defer_delivery=False,
 ):
     hosted = bool(os.getenv("VERCEL"))
     url = url or os.getenv("DATABASE_URL")
@@ -123,6 +126,7 @@ def create_app(
             "model": model.name,
             "projects": list(book.pages),
             "remote": bool(delivery.url),
+            "receipts": bool(defer_delivery and delivery.url),
             "protected": bool(token or hosted),
         }
 
@@ -152,11 +156,23 @@ def create_app(
                 "message": data.message,
             }
             # Never forward contact fields from a pending form to a remote model.
-            calendar_selection = state.get("waiting") == "date" and re.fullmatch(
-                r"\d{4}-\d{2}-\d{2}", data.message
+            calendar_selection = state.get("waiting") in (
+                "time",
+                "date",
+            ) and re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?: [AP]M)?", data.message
             )
+            if data.edit and not (
+                state.get("flow") == "visit"
+                and (
+                    state.get("waiting") == "confirm"
+                    or (state.get("waiting") == "time" and data.edit == "date")
+                )
+            ):
+                raise HTTPException(409, "That review is no longer active.")
             if (
                 calendar_selection
+                or data.edit
                 or state.get("waiting") in ("phone", "name", "confirm")
                 or re.search(PHONE, normalize(data.message))
             ):
@@ -171,7 +187,8 @@ def create_app(
                     state,
                     data.message,
                     guess,
-                    spoken_language=data.language if data.spoken else None,
+                    spoken_language=data.language if data.spoken or data.edit else None,
+                    edit=data.edit,
                 )
                 answer["model"] = (
                     model.name
@@ -210,7 +227,7 @@ def create_app(
                         raise HTTPException(
                             409, "The conversation already started. Please retry."
                         ) from error
-        if answer["action"] in ("book_site_visit", "save_lead"):
+        if not defer_delivery and answer["action"] in ("book_site_visit", "save_lead"):
             background.add_task(send)
         return answer
 

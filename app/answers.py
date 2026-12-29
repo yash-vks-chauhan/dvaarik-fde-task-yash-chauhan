@@ -2,14 +2,20 @@
 
 import re
 
+from .localize import passage
 from .parse import AMENITIES, CHEAPEST, SIZE
+from .phrases import say
+
+RECOMMEND = re.compile(
+    r"recommend|suggest|best fit|fits? (?:my|our) budget|suitable|सुझा|सलाह|sujha|సూచించ|సరిపడ"
+)
 
 HOME = re.compile(r"(\d+) BHK / ([\d,]+) sq ft / INR (\d+)-(\d+) lakh")
 
 
-def comparison_rows(hits):
+def comparison_rows(hits, *, single=False):
     """Chart only complete, comparable ranges from the exact cited PDF rows."""
-    if len(hits) < 2:
+    if len(hits) < 2 and not single:
         return []
     rows = []
     for hit in hits:
@@ -31,6 +37,32 @@ def comparison_rows(hits):
                 }
             )
     return sorted(rows, key=lambda r: (r["bhk"], r["min_lakh"]))
+
+
+def cards(book, hits, lang, budget):
+    """Use only the cited projects and their filtered home types."""
+    result = []
+    for hit in hits:
+        page = book.pages[hit["project"]]
+        homes = comparison_rows([hit], single=True)
+        fit = ""
+        if homes and budget:
+            within = all(row["max_lakh"] <= budget for row in homes)
+            fit = say("within" if within else "partial", lang).format(
+                amount=f"{budget:g}"
+            )
+        result.append(
+            {
+                "project": hit["project"],
+                "location": hit["location"],
+                "page": hit["page"],
+                "amenities": passage(page["Amenities"], lang),
+                "possession": passage(page["Possession"], lang),
+                "homes": homes,
+                "fit": fit,
+            }
+        )
+    return result
 
 
 def lowest_prices(book, hits):

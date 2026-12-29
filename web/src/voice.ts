@@ -9,6 +9,7 @@ export const languages = {
   te: "తెలుగు",
 };
 type Recognition = {
+  onspeechend?: () => void;
   lang: string;
   interimResults: boolean;
   start: () => void;
@@ -26,8 +27,60 @@ declare global {
     webkitSpeechRecognition?: new () => Recognition;
   }
 }
-const retry = "No clear speech detected. Try again or type your message.";
-const blocked = "Microphone blocked. Allow access or type here.";
+const messages = {
+  en: [
+    "Listening…",
+    "Transcribing…",
+    "Working on your reply…",
+    "Speaking…",
+    "Review the transcript, then send.",
+    "No clear speech detected. Try again or type your message.",
+    "Microphone blocked. Allow access or type here.",
+    "Speech service unavailable. Check your connection or type here.",
+    "Voice unavailable. The full reply is in chat.",
+    "Speech input isn’t available here. Type or try Chrome.",
+    "Microphone unavailable. Please type.",
+  ],
+  hi: [
+    "सुन रहा हूँ…",
+    "आवाज़ को लिख रहा हूँ…",
+    "जवाब तैयार हो रहा है…",
+    "जवाब पढ़ रहा हूँ…",
+    "भेजने से पहले संदेश जाँच लें।",
+    "आवाज़ साफ़ नहीं आई। फिर से बोलें या लिखें।",
+    "माइक्रोफ़ोन की अनुमति दें या लिखें।",
+    "आवाज़ की सेवा उपलब्ध नहीं है। कनेक्शन जाँचें या लिखें।",
+    "आवाज़ उपलब्ध नहीं है। जवाब चैट में है।",
+    "बोलने की सुविधा के लिए Chrome आज़माएँ या लिखें।",
+    "माइक्रोफ़ोन उपलब्ध नहीं है। कृपया लिखें।",
+  ],
+  mix: [
+    "Sun raha hoon…",
+    "Aapki baat likh raha hoon…",
+    "Jawab taiyaar ho raha hai…",
+    "Jawab padh raha hoon…",
+    "Bhejne se pehle message check karein.",
+    "Aawaaz clear nahi thi. Phir se bolein ya type karein.",
+    "Mic ki permission dein ya type karein.",
+    "Speech service nahi chal rahi. Connection check karein ya type karein.",
+    "Aawaaz available nahi hai. Jawab chat mein hai.",
+    "Chrome mein try karein ya type karein.",
+    "Mic available nahi hai. Type karein.",
+  ],
+  te: [
+    "వింటున్నాను…",
+    "మాటలను రాస్తున్నాను…",
+    "సమాధానం సిద్ధం చేస్తున్నాను…",
+    "సమాధానం చదువుతున్నాను…",
+    "పంపే ముందు సందేశాన్ని సరిచూడండి.",
+    "మాటలు స్పష్టంగా వినిపించలేదు. మళ్లీ చెప్పండి లేదా టైప్ చేయండి.",
+    "మైక్‌కు అనుమతి ఇవ్వండి లేదా టైప్ చేయండి.",
+    "వాయిస్ సేవ అందుబాటులో లేదు. కనెక్షన్ చూడండి లేదా టైప్ చేయండి.",
+    "వాయిస్ అందుబాటులో లేదు. సమాధానం చాట్‌లో ఉంది.",
+    "Chromeలో ప్రయత్నించండి లేదా టైప్ చేయండి.",
+    "మైక్ అందుబాటులో లేదు. టైప్ చేయండి.",
+  ],
+};
 
 export function useVoice(
   lang: Language,
@@ -40,6 +93,17 @@ export function useVoice(
     [processing, setProcessing] = useState(false);
   const active = useRef<{ stop: () => void; abort: () => void } | null>(null);
   const synth = window.speechSynthesis;
+  const [speaking, setSpeaking] = useState(false);
+  const [partial, preview] = useState("");
+  const utterance = useRef<SpeechSynthesisUtterance | null>(null);
+  const words = messages[lang],
+    retry = words[5],
+    blocked = words[6];
+  function silence() {
+    utterance.current = null;
+    setSpeaking(false);
+    synth?.cancel();
+  }
   useEffect(
     () => () => {
       active.current?.abort();
@@ -53,14 +117,15 @@ export function useVoice(
       return;
     }
     setText(text);
-    warn("Review the transcript, then send.");
+    warn(words[4]);
   }
   function toggle() {
     if (active.current) {
       active.current.stop();
       return;
     }
-    synth?.cancel();
+    silence();
+    preview("");
     warn("");
     if (local) {
       const controller = new AbortController();
@@ -94,7 +159,7 @@ export function useVoice(
     }
     const Engine = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!Engine) {
-      warn("Speech input isn’t available here. Type or try Chrome.");
+      warn(words[9]);
       return;
     }
     const r = new Engine();
@@ -105,6 +170,8 @@ export function useVoice(
       active.current = null;
       window.clearTimeout(timer);
       setListening(false);
+      preview("");
+      setProcessing(false);
       if (error) warn(error);
       else review(text);
     }
@@ -114,17 +181,21 @@ export function useVoice(
     }
     r.lang = codes[lang];
     r.interimResults = true;
+    r.onspeechend = () => {
+      if (active.current === r) setProcessing(true);
+    };
     r.onresult = (e) => {
       text = Array.from(e.results, (row) => row[0]?.transcript || "")
         .join(" ")
         .trim();
+      if (active.current === r) preview(text);
     };
     r.onerror = (e) =>
       finish(
         ["not-allowed", "service-not-allowed"].includes(e.error)
           ? blocked
           : e.error === "network"
-            ? "Speech service unavailable. Check your connection or type here."
+            ? words[7]
             : retry,
       );
     r.onend = () => finish();
@@ -135,16 +206,26 @@ export function useVoice(
     try {
       r.start();
     } catch {
-      finish("Microphone unavailable. Please type.");
+      finish(words[10]);
     }
   }
   function speak(text: string, language: Language) {
     if (!synth) {
-      warn("Spoken replies aren’t available here.");
+      warn(words[8]);
       return;
     }
-    synth.cancel();
+    silence();
     const voice = new SpeechSynthesisUtterance(text);
+    utterance.current = voice;
+    voice.onstart = () => {
+      if (utterance.current === voice) setSpeaking(true);
+    };
+    voice.onend = () => {
+      if (utterance.current === voice) {
+        utterance.current = null;
+        setSpeaking(false);
+      }
+    };
     voice.lang = codes[language];
     const voices = synth.getVoices();
     const v =
@@ -152,12 +233,26 @@ export function useVoice(
       voices.find((x) => x.lang.startsWith(voice.lang.slice(0, 2)));
     if (v) voice.voice = v;
     voice.onerror = (e) => {
+      if (utterance.current !== voice) return;
+      setSpeaking(false);
+      utterance.current = null;
       if (!["canceled", "interrupted"].includes(e.error))
-        warn("Voice unavailable. The full reply is in chat.");
+        warn(messages[language][8]);
     };
     synth.speak(voice);
   }
   return {
+    silence,
+    speaking,
+    status: processing
+      ? words[1]
+      : listening
+        ? words[0] + (partial ? " " + partial : "")
+        : speaking
+          ? words[3]
+          : "",
+    thinking: words[2],
+    unavailable: words[8],
     listening,
     processing,
     enabled,
@@ -166,7 +261,7 @@ export function useVoice(
     toggle,
     speak,
     mute: () => {
-      synth?.cancel();
+      silence();
       enable(!enabled);
     },
   };

@@ -2,13 +2,14 @@ import re
 from datetime import datetime
 
 from . import db
-from .answers import comparison_rows, select_facts
+from .answers import RECOMMEND, cards, comparison_rows, select_facts
 from .brochure import across_projects
 from .intent import CANCEL, DECLINE_VISIT, LEAD, NO, VISIT, YES, change_phone, handover
 from .localize import passage
 from .numbers import normalize
 from .parse import TOPICS, details, language, timing
 from .phrases import say
+from .visits import calendar_file, slots, visit_card
 
 
 def display(fields):
@@ -16,7 +17,9 @@ def display(fields):
     return f"{fields['project']} · {dt:%a, %d %b %Y} · {dt:%I:%M %p} IST\n{fields['name']} · {fields['phone']}"
 
 
-def respond(conn, delivery, book, state, raw, guess, *, spoken_language=None):
+def respond(
+    conn, delivery, book, state, raw, guess, *, spoken_language=None, edit=None
+):
     t = raw.casefold().strip()
     lang = spoken_language or language(
         t, state.get("lang"), guess.language if guess else None
@@ -30,6 +33,9 @@ def respond(conn, delivery, book, state, raw, guess, *, spoken_language=None):
     flow = state.get("flow")
     context = state.pop("offer", None)
     confirmed = bool(YES.fullmatch(t))
+    if context == "compare" and confirmed:
+        raw = t = say("compare", lang).casefold()
+        confirmed = False
     matches = book.match(t)
     # A model may paraphrase requests but cannot silently change a buyer's project.
     single = matches[0] if len(matches) == 1 else None
@@ -37,14 +43,34 @@ def respond(conn, delivery, book, state, raw, guess, *, spoken_language=None):
     def msg(key):
         return say(key, lang)
 
-    def result(reply, action="answer", sources=None, choices=None):
-        return {
+    def result(reply, action="answer", sources=None, choices=None, conflict=None):
+        answer = {
             "reply": reply,
             "language": lang,
             "action": action,
             "sources": sources or [],
             "choices": choices or [],
         }
+        if action == "review":
+            answer["visit"] = visit_card(state["review"], book)
+        if (
+            state.get("flow") == "visit"
+            and state.get("waiting") == "time"
+            and fields.get("project")
+            and fields.get("date")
+        ):
+            picker = slots(conn, fields["project"], fields["date"], conflict)
+            answer["time_picker"] = picker
+            if picker["alternatives"]:
+                answer["reply"] += " " + msg("alternatives").format(
+                    times=", ".join(
+                        datetime.strptime(c, "%H:%M").strftime("%I:%M %p")
+                        for c in picker["alternatives"]
+                    )
+                )
+            elif not any(s["status"] == "available" for s in picker["slots"]):
+                answer["reply"] = msg("no_slots")
+        return answer
 
     def prompt(key):
         state.pop("review", None)
@@ -56,6 +82,10 @@ def respond(conn, delivery, book, state, raw, guess, *, spoken_language=None):
             state.pop(k, None)
         for k in ("date", "time"):
             fields.pop(k, None)
+
+    if edit:
+        fields.pop(edit, None)
+        return prompt(edit)
 
     topic = next(
         (key for key, pattern in TOPICS.items() if re.search(pattern, t)), None
@@ -92,11 +122,21 @@ def respond(conn, delivery, book, state, raw, guess, *, spoken_language=None):
             status, visit = db.book_site_visit(conn, delivery, **snapshot)
             if visit:
                 reset()
-                return result(msg("booked") + "\n" + display(visit), "book_site_visit")
+                response = result(
+                    msg("booked") + "\n" + display(visit), "book_site_visit"
+                )
+                response["visit"] = visit_card(visit, book)
+                response["calendar"] = calendar_file(
+                    visit, response["visit"]["location"]
+                )
+                return response
             state.pop("review", None)
             fields.pop("time", None)
             state["waiting"] = "time"
-            return result(msg(status), "refused")
+            if status == "past" and fields["date"] < db.first_visit_date().isoformat():
+                fields.pop("date")
+                state["waiting"] = "date"
+            return result(msg(status), "refused", conflict=snapshot["time"])
 
     values = details(raw, waiting)
     date, clock = timing(t, waiting)
@@ -245,6 +285,14 @@ def respond(conn, delivery, book, state, raw, guess, *, spoken_language=None):
             choices=[msg("confirm"), msg("stop")],
         )
 
+    budget = values.get("budget")
+    if not flow and topic in (None, "Overview", "Homes", "Location"):
+        advice = RECOMMEND.search(t)
+        prior = state.get("interest", {}).get("budget")
+        if not budget and prior and (advice or (single and not topic)):
+            budget = prior
+        if budget or advice:
+            topic = "Homes"
     if not topic:
         if matches and (len(t.split()) <= 3 or t.startswith("what about")):
             topic = state.get("topic", "Overview")
@@ -252,10 +300,11 @@ def respond(conn, delivery, book, state, raw, guess, *, spoken_language=None):
             topic = guess.topic
     if topic == "Greeting":
         return result(msg("hello"), choices=list(book.pages))
-    bhk, hits = select_facts(
-        book, state, t, topic, matches, broad, values.get("budget")
-    )
+    bhk, hits = select_facts(book, state, t, topic, matches, broad, budget)
     if not hits:
+        if not flow and topic == "Homes" and budget and matches:
+            state["offer"] = "compare"
+            return result(msg("no_match"), choices=[msg("compare")])
         state["offer"] = "human"
         return result(msg("unknown"))
     if not flow:
@@ -265,10 +314,22 @@ def respond(conn, delivery, book, state, raw, guess, *, spoken_language=None):
     if not flow and len(hits) == 1:
         fields["project"] = hits[0]["project"]
     paragraphs = []
+    properties = []
+    if not flow and topic in (
+        "Homes",
+        "Overview",
+        "Amenities",
+        "Possession",
+        "Location",
+    ):
+        properties = cards(book, hits, lang, budget if topic == "Homes" else None)
+    reasons = {p["project"]: p["fit"] for p in properties}
     for hit in hits:
         desc = hit["project"] + " · " + hit["location"]
         if topic != "Location":
             desc += "\n" + "\n".join(passage(x, lang) for x in hit["passages"])
+        if reasons.get(hit["project"]):
+            desc += "\n" + reasons[hit["project"]]
         paragraphs.append(desc)
     answer = msg("matches") + "\n\n" + "\n\n".join(paragraphs)
     if not flow and not declined:
@@ -282,6 +343,16 @@ def respond(conn, delivery, book, state, raw, guess, *, spoken_language=None):
         )
     end = "" if declined else msg(waiting) if flow and waiting else msg("ask")
     response = result(answer + ("\n\n" + end if end else ""), sources=hits)
+    if properties:
+        response["properties"] = properties
+    if not flow and not declined:
+        response["suggestions"] = [
+            msg(k)
+            for k in ("payment", "parking", "amenities", "possession")
+            if k.casefold() != topic.casefold()
+        ][:2]
+        if not properties:
+            response["suggestions"].append(msg("book"))
     if not flow and topic in ("Homes", "Overview"):
         rows = comparison_rows(hits)
         if rows:

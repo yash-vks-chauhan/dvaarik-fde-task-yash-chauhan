@@ -1,0 +1,244 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Sunrise Homes private storage and deployment artifacts
+Resources:
+  Storage:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}'
+      RetentionInDays: 7
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SunriseDemoData
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['s3:GetObject', 's3:PutObject']
+                Resource:
+                  - !Sub '${Storage.Arn}/state/sunrise.db.gz'
+                  - !Sub '${Storage.Arn}/state/claude-calls.json'
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/anthropic-api-key'
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Relay.Arn
+              - Effect: Allow
+                Action: ['logs:CreateLogStream', 'logs:PutLogEvents']
+                Resource: !GetAtt LogGroup.Arn
+  Desk:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Ref AWS::StackName
+      Description: !Sub 'Sunrise Homes demo from revision ${Revision}'
+      Code:
+        S3Bucket: !Ref Storage
+        S3Key: !Ref CodeKey
+      Role: !GetAtt Role.Arn
+      Handler: aws_entry.handler
+      Runtime: python3.12
+      MemorySize: 768
+      Timeout: 24
+      Environment:
+        Variables:
+          ADMIN_TOKEN: !Ref AdminToken
+          WEBHOOK_SECRET: !Ref WebhookSecret
+          DATA_BUCKET: !Ref Storage
+          REVISION: !Ref Revision
+          CLAUDE_MODEL: claude-haiku-5-5
+          CLAUDE_PARAMETER: !Sub '/${AWS::StackName}/anthropic-api-key'
+          CLAUDE_DAILY_LIMIT: '200'
+          RELAY_FUNCTION: !Ref Relay
+          CRM_WEBHOOK_URL: !Sub '${HTTP.ApiEndpoint}/crm/events'
+  ReceiverLog:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-receiver'
+      RetentionInDays: 7
+  RelayLog:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-relay'
+      RetentionInDays: 7
+  ReceiverRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SignedReceipts
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['s3:GetObject', 's3:PutObject']
+                Resource: !Sub '${Storage.Arn}/receipts/*'
+              - Effect: Allow
+                Action: ['logs:CreateLogStream', 'logs:PutLogEvents']
+                Resource: !GetAtt ReceiverLog.Arn
+  RelayRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: DispatchEvents
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['s3:GetObject', 's3:PutObject']
+                Resource: !Sub '${Storage.Arn}/state/sunrise.db.gz'
+              - Effect: Allow
+                Action: ['logs:CreateLogStream', 'logs:PutLogEvents']
+                Resource: !GetAtt RelayLog.Arn
+  Relay:
+    Type: AWS::Lambda::Function
+    DependsOn: [ReceiveEvent, ReadReceipt, AllowReceiver]
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-relay'
+      Code:
+        S3Bucket: !Ref Storage
+        S3Key: !Ref CodeKey
+      Role: !GetAtt RelayRole.Arn
+      Handler: relay.handler
+      Runtime: python3.12
+      MemorySize: 384
+      Timeout: 60
+      Environment:
+        Variables:
+          DATA_BUCKET: !Ref Storage
+          CRM_WEBHOOK_URL: !Sub '${HTTP.ApiEndpoint}/crm/events'
+  Receiver:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-receiver'
+      Code:
+        S3Bucket: !Ref Storage
+        S3Key: !Ref CodeKey
+      Role: !GetAtt ReceiverRole.Arn
+      Handler: receiver.handler
+      Runtime: python3.12
+      MemorySize: 384
+      Timeout: 10
+      Environment:
+        Variables:
+          DATA_BUCKET: !Ref Storage
+          ADMIN_TOKEN: !Ref AdminToken
+          WEBHOOK_SECRET: !Ref WebhookSecret
+  ReceiverProxy:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HTTP
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt Receiver.Arn
+      IntegrationMethod: POST
+      PayloadFormatVersion: '2.0'
+  AllowReceiver:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Receiver
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HTTP}/*/*/crm/*'
+  ReceiveEvent:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HTTP
+      RouteKey: 'POST /crm/events'
+      Target: !Join ['/', ['integrations', !Ref ReceiverProxy]]
+  ReadReceipt:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HTTP
+      RouteKey: 'GET /crm/receipts/{id}'
+      Target: !Join ['/', ['integrations', !Ref ReceiverProxy]]
+  HTTP:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Ref AWS::StackName
+      ProtocolType: HTTP
+  Proxy:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HTTP
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt Desk.Arn
+      IntegrationMethod: POST
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 27000
+  AllowInvocation:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Desk
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HTTP}/*'
+  Route:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HTTP
+      RouteKey: '$default'
+      Target: !Join ['/', ['integrations', !Ref Proxy]]
+  Public:
+    Type: AWS::ApiGatewayV2::Stage
+    DependsOn: [Route, AllowInvocation]
+    Properties:
+      ApiId: !Ref HTTP
+      StageName: '$default'
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 15
+        ThrottlingRateLimit: 5
+Outputs:
+  Bucket:
+    Value: !Ref Storage
+  LiveUrl:
+    Value: !GetAtt HTTP.ApiEndpoint
+Parameters:
+  CodeKey:
+    Type: String
+  Revision:
+    Type: String
+  AdminToken:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+  WebhookSecret:
+    Type: String
+    NoEcho: true
+    MinLength: 32

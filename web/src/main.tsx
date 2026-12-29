@@ -3,11 +3,12 @@ import {createRoot} from 'react-dom/client'
 import {languages, useVoice, type Language} from './voice'
 import {Comparison, type ComparisonData} from './Comparison'
 import {VisitCalendar, asksForDate, type DatePicker} from './VisitCalendar'
+import {VisitTools,type Tools,type EditField} from './VisitTools'
 import {ArrowUp,BookOpen,CalendarDays,Headphones,MessageCircle,Mic,Plus,RefreshCw,Square,Sunrise,Users,Volume2,VolumeX,Webhook,ArrowUpRight,Home} from 'lucide-react'
 import './style.css'
 
-type Info={local_voice:boolean,projects:string[],model:string,remote:boolean,protected:boolean}
-type Turn={reply:string,language:Language,choices?:string[],model?:string,sources?:{page:number,project:string}[],action?:string,mine?:boolean,comparison?:ComparisonData,date_picker?:DatePicker}
+type Info={local_voice:boolean,projects:string[],model:string,remote:boolean,protected:boolean,receipts?:boolean}
+type Turn=Tools&{reply:string,language:Language,choices?:string[],model?:string,sources?:{page:number,project:string}[],action?:string,mine?:boolean,comparison?:ComparisonData,date_picker?:DatePicker}
 const prompts={
  en:["Compare projects","Show 2 BHK prices","Book a site visit"],
  hi:["प्रोजेक्ट की तुलना करें","2 BHK की कीमत","साइट विज़िट बुक करें"],
@@ -51,23 +52,23 @@ function Desk({localVoice}:{localVoice:boolean}){
  const voice=useVoice(lang,(s)=>{dictated.current=true;set(s);input.current?.focus()},localVoice)
  useEffect(()=>{sessionStorage.setItem(storage,JSON.stringify({sid,items:items.slice(-80),lang}))
  if(!scroll.current)return
- const comparison=scroll.current.querySelector('.bot:last-child .comparison')
+ const comparison=scroll.current.querySelector('.bot:last-child :is(.comparison,.times,.properties,.visit-card)')
  if(comparison)comparison.closest('article')?.scrollIntoView({block:'nearest'})
  else scroll.current.scrollTop=scroll.current.scrollHeight},[items,sid,lang,busy])
- async function send(value:string, spoken=false, display?:string){
+ async function send(value:string, spoken=false, display?:string,edit?:EditField){
    const s=value.trim()
    if(!s||busy||voice.listening)return
    dictated.current=false
-   fail("");voice.warn("");wait(true);set("")
+   fail("");voice.silence();voice.warn("");wait(true);set("")
    show(a=>[...a,{mine:true,reply:display||s,language:lang}])
    let pickingDate=false
    try{
-    const r=await fetch("/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({session_id:sid,message:s,language:lang,spoken})})
+    const r=await fetch("/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({session_id:sid,message:s,language:lang,spoken,edit})})
     if(!r.ok)throw Error()
     const turn:Turn=await r.json()
-    pickingDate=asksForDate(turn)
+    pickingDate=asksForDate(turn)||!!turn.time_picker||!!turn.visit
     show(a=>[...a,turn]);change(turn.language)
-    if(voice.enabled){try{voice.speak(turn.reply,turn.language)}catch{voice.warn("Voice unavailable. The full reply is in chat.")}}
+    if(voice.enabled){try{voice.speak(turn.reply,turn.language)}catch{voice.warn(voice.unavailable)}}
    }catch{dictated.current=spoken;fail("No reply received. Check your connection and try again.");set(s);show(a=>a.slice(0,-1))}
    finally{wait(false);if(pickingDate)input.current?.blur();else input.current?.focus({preventScroll:true})}
  }
@@ -75,7 +76,7 @@ function Desk({localVoice}:{localVoice:boolean}){
  <div className="tools"><div><span className="dot"/>Sunrise assistant</div><div>
  <label><select disabled={busy||voice.listening} aria-label="Conversation language" value={lang} onChange={e=>change(e.target.value as Language)}>{Object.entries(languages).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select></label>
  <button className="icon" title={voice.enabled?"Mute replies":"Read replies aloud"} onClick={voice.mute}>{voice.enabled?<Volume2/>:<VolumeX/>}</button>
- <button className="icon" disabled={busy||voice.listening} title="New conversation" onClick={()=>{window.speechSynthesis?.cancel();dictated.current=false;show([]);set("");session(crypto.randomUUID());fail("");voice.warn("")}}><Plus/></button>
+ <button className="icon" disabled={busy||voice.listening} title="New conversation" onClick={()=>{voice.silence();dictated.current=false;show([]);set("");session(crypto.randomUUID());fail("");voice.warn("")}}><Plus/></button>
  </div></div>
  <div className="stream" ref={scroll} aria-live="polite">
  {!items.length?<section className="welcome">
@@ -87,14 +88,15 @@ function Desk({localVoice}:{localVoice:boolean}){
  {it.comparison ? <>
    <Comparison data={it.comparison} language={it.language} reply={it.reply}/>
    {it.comparison.follow_up && <div>{it.comparison.follow_up}</div>}
- </> : <div className={'bubble '+(it.action||'')}>{it.reply}</div>}
+ </> : <div className={'bubble '+(it.action||'')}>{it.visit?it.reply.split("\n").slice(0,-2).join("\n"):it.reply}</div>}
+ <VisitTools turn={it} lang={it.language} active={i===items.length-1} disabled={busy||voice.listening||voice.processing} choose={(s,field)=>send(s,false,undefined,field)}/>
  {!!it.sources?.length&&<div className="sources">{it.sources.map(h=><a key={h.page} href={"/brochure.pdf#page="+h.page} target="_blank" rel="noreferrer"><BookOpen/>{h.project} · p. {h.page}</a>)}</div>}
  {i===items.length-1&&asksForDate(it)&&<VisitCalendar language={lang} picker={it.date_picker}
    disabled={busy||voice.listening||voice.processing} onPick={(date,label)=>send(date,false,label)}/>}
  {i===items.length-1&&it.choices?.map(c=><button className="chip" key={c} onClick={()=>send(c)}>{c}</button>)}
- </article>)}{busy&&<span className="thinking">Checking…</span>}</div>}
+ </article>)}{busy&&<span className="thinking">{voice.thinking}</span>}</div>}
  </div>
- <footer>{(voice.warning||error||voice.listening)&&<p role="status">{voice.processing?"Transcribing on this computer…":voice.listening?"Listening…":error||voice.warning}</p>}
+ <footer>{(voice.warning||error||voice.status)&&<p className="voice-state" data-active={!!voice.status} role="status">{error||voice.status||voice.warning}</p>}
  <form onSubmit={e=>{e.preventDefault();send(text,dictated.current)}}>
  <button type="button" className={voice.listening?"listening":"talk"} aria-label={voice.listening?"Stop listening":"Talk"} title={localVoice?"Transcribe on this computer":"Use browser speech recognition"} disabled={busy||voice.processing} onClick={voice.toggle}>{voice.listening?<Square/>:<Mic/>}</button>
  <input aria-label="Message" ref={input} maxLength={900} value={text} readOnly={voice.listening} onChange={e=>{if(!e.target.value)dictated.current=false;set(e.target.value)}} placeholder={messageHint[lang]} />
@@ -103,6 +105,21 @@ function Desk({localVoice}:{localVoice:boolean}){
 }
 
 type Row=Record<string,string>
+function Receipt({event,token}:{event:Row,token:string}){
+ const [result,setResult]=useState("")
+ async function check(){
+  setResult("Checking delivery…")
+  try{
+    const id=JSON.parse(event.body).data.id
+    const r=await fetch("/crm/receipts/"+encodeURIComponent(id),{headers:{Authorization:"Bearer "+token},cache:"no-store"})
+    if(!r.ok)throw Error()
+    const receipt=await r.json()
+    if(!receipt.verified||receipt.signature!==event.signature||receipt.body!==event.body)throw Error()
+    setResult("Received "+new Date(receipt.received).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})+" IST · Body and X-Signature match")
+  }catch{setResult("Receipt unavailable or different. Refresh and check again.")}
+ }
+ return <><button onClick={check}>Verify receiver receipt</button>{result&&<p role="status">{result}</p>}</>
+}
 const sections={leads:{name:"Leads",icon:Users,cols:["name","phone","project","score","source","budget","location","timeline","follow_up"]},
 visits:{name:"Visits",icon:CalendarDays,cols:["project","date","time","name","phone"]},
 handovers:{name:"Handovers",icon:Headphones,cols:["reason","message","name","phone","project"]},
@@ -136,6 +153,6 @@ function Admin({info}:{info?:Info}){
  <input name="source" placeholder="Ad source" required/><button>Save lead</button></form>}
  <div className="tabs">{(Object.keys(sections) as Tab[]).map(t=>{const {name,icon:Icon}=sections[t];return <button key={t} aria-pressed={tab===t} onClick={()=>open(t)}><Icon/>{name}<b>{data?.[t].length??'—'}</b></button>})}</div>
  <h2>{sel.name} {tab==="visits"&&"· IST"}{tab==="events"&&!info?.remote&&"· Local capture"}</h2>
- {data?.[tab].length?<div className="records">{data[tab].map(r=><section className="record" key={r.id}>{sel.cols.map(c=>r[c]!=null&&<div className={c} key={c}><small>{c==="signature"?"X-Signature":c.replace("_"," ")}</small><span>{r[c]}</span></div>)}</section>)}</div>:<p className="empty">{data?"No "+sel.name.toLowerCase()+" yet.":"Loading…"}</p>}</>}</main>
+ {data?.[tab].length?<div className="records">{data[tab].map(r=><section className="record" key={r.id}>{sel.cols.map(c=>r[c]!=null&&<div className={c} key={c}><small>{c==="signature"?"X-Signature":c.replace("_"," ")}</small><span>{r[c]}</span></div>)}{tab==="events"&&info?.receipts&&r.status==="delivered"&&<Receipt event={r} token={token}/>}</section>)}</div>:<p className="empty">{data?"No "+sel.name.toLowerCase()+" yet.":"Loading…"}</p>}</>}</main>
 }
 createRoot(document.getElementById('root')!).render(<App/>)

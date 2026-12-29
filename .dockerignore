@@ -5,6 +5,9 @@
 !requirements*.txt
 !scripts/
 !scripts/*.py
+!deploy/
+!deploy/aws/
+!deploy/aws/*.py
 !tests/
 !tests/*.py
 !output/
