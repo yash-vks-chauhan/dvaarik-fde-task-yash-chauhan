@@ -1,0 +1,2 @@
+# Optional for native runs only. The browser Talk button works without this.
+faster-whisper==1.2.1

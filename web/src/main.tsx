@@ -4,7 +4,7 @@ import {languages, useVoice, type Language} from './voice'
 import {ArrowUp,AudioLines,BookOpen,CalendarDays,ChevronDown,Headphones,MessageCircle,Mic,Plus,RefreshCw,Square,Sunrise,Users,Volume2,VolumeX,Webhook,ArrowUpRight,Home} from 'lucide-react'
 import './style.css'
 
-type Info={projects:string[],model:string,remote:boolean,protected:boolean}
+type Info={local_voice:boolean,projects:string[],model:string,remote:boolean,protected:boolean}
 type Turn={reply:string,language:Language,choices?:string[],model?:string,sources?:{page:number,project:string}[],action?:string,mine?:boolean}
 const prompts={
  en:["Compare projects","Show 2 BHK prices","Book a site visit"],
@@ -30,9 +30,9 @@ function App(){
  <nav><a aria-current={!admin?'page':undefined} href="/"><MessageCircle/>Front desk</a>
  <a aria-current={admin?'page':undefined} href="/admin"><Users/>Admin</a></nav>
  <a className="pdf" href="/brochure.pdf" target="_blank" rel="noreferrer"><BookOpen/>Brochure <ArrowUpRight/></a></header>
- {admin?<Admin info={info}/>:<Desk/>}</>
+ {admin?<Admin info={info}/>:<Desk localVoice={!!info?.local_voice}/>}</>
 }
-function Desk(){
+function Desk({localVoice}:{localVoice:boolean}){
  const [memory]=useState(()=>JSON.parse(sessionStorage.getItem(storage)||"{}"))
  const [sid,session]=useState<string>(()=>memory.sid||crypto.randomUUID())
  const [items,show]=useState<Turn[]>(memory.items||[])
@@ -41,28 +41,30 @@ function Desk(){
  const [error,fail]=useState("")
  const input=useRef<HTMLInputElement>(null)
  const scroll=useRef<HTMLDivElement>(null)
- const voice=useVoice(lang,(s)=>{set(s);input.current?.focus()})
+ const dictated=useRef(false)
+ const voice=useVoice(lang,(s)=>{dictated.current=true;set(s);input.current?.focus()},localVoice)
  useEffect(()=>{sessionStorage.setItem(storage,JSON.stringify({sid,items:items.slice(-80),lang}))
  if(scroll.current)scroll.current.scrollTop=scroll.current.scrollHeight},[items,sid,lang,busy])
- async function send(value:string){
+ async function send(value:string, spoken=false){
    const s=value.trim()
-   if(!s||busy)return
+   if(!s||busy||voice.listening)return
+   dictated.current=false
    fail("");voice.warn("");wait(true);set("")
    show(a=>[...a,{mine:true,reply:s,language:lang}])
    try{
-    const r=await fetch("/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({session_id:sid,message:s,language:lang})})
+    const r=await fetch("/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({session_id:sid,message:s,language:lang,spoken})})
     if(!r.ok)throw Error()
     const turn:Turn=await r.json()
     show(a=>[...a,turn]);change(turn.language)
     if(voice.enabled)voice.speak(turn.reply,turn.language)
-   }catch{fail("No reply received. Check your connection and try again.");set(s);show(a=>a.slice(0,-1))}
+   }catch{dictated.current=spoken;fail("No reply received. Check your connection and try again.");set(s);show(a=>a.slice(0,-1))}
    finally{wait(false);input.current?.focus()}
  }
  return <main className="desk">
  <div className="tools"><div><span className="dot"/>Sunrise assistant</div><div>
- <label><select aria-label="Conversation language" value={lang} onChange={e=>change(e.target.value as Language)}>{Object.entries(languages).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select><ChevronDown/></label>
+ <label><select disabled={busy||voice.listening} aria-label="Conversation language" value={lang} onChange={e=>change(e.target.value as Language)}>{Object.entries(languages).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select><ChevronDown/></label>
  <button className="icon" title={voice.enabled?"Mute replies":"Read replies aloud"} onClick={voice.mute}>{voice.enabled?<Volume2/>:<VolumeX/>}</button>
- <button className="icon" disabled={busy||voice.listening} title="New conversation" onClick={()=>{window.speechSynthesis?.cancel();show([]);set("");session(crypto.randomUUID());fail("");voice.warn("")}}><Plus/></button>
+ <button className="icon" disabled={busy||voice.listening} title="New conversation" onClick={()=>{window.speechSynthesis?.cancel();dictated.current=false;show([]);set("");session(crypto.randomUUID());fail("");voice.warn("")}}><Plus/></button>
  </div></div>
  <div className="stream" ref={scroll} aria-live="polite">
  {!items.length?<section className="welcome">
@@ -76,12 +78,12 @@ function Desk(){
  {i===items.length-1&&it.choices?.map(c=><button className="chip" key={c} onClick={()=>send(c)}>{c}</button>)}
  </article>)}{busy&&<span className="thinking">Checking…</span>}</div>}
  </div>
- <footer>{(voice.warning||error||voice.listening)&&<p role="status">{voice.listening?"Listening…":error||voice.warning}</p>}
- <form onSubmit={e=>{e.preventDefault();send(text)}}>
- <button type="button" className={voice.listening?"listening":"talk"} aria-label={voice.listening?"Stop listening":"Talk"} disabled={busy} onClick={voice.toggle}>{voice.listening?<Square/>:<Mic/>}</button>
- <input aria-label="Message" ref={input} maxLength={900} value={text} onChange={e=>set(e.target.value)} placeholder="Ask about a home or a site visit…" />
+ <footer>{(voice.warning||error||voice.listening)&&<p role="status">{voice.processing?"Transcribing on this computer…":voice.listening?"Listening…":error||voice.warning}</p>}
+ <form onSubmit={e=>{e.preventDefault();send(text,dictated.current)}}>
+ <button type="button" className={voice.listening?"listening":"talk"} aria-label={voice.listening?"Stop listening":"Talk"} title={localVoice?"Transcribe on this computer":"Use browser speech recognition"} disabled={busy||voice.processing} onClick={voice.toggle}>{voice.listening?<Square/>:<Mic/>}</button>
+ <input aria-label="Message" ref={input} maxLength={900} value={text} readOnly={voice.listening} onChange={e=>{if(!e.target.value)dictated.current=false;set(e.target.value)}} placeholder="Ask about a home or a site visit…" />
  <button className="send" aria-label="Send message" disabled={!text.trim()||busy||voice.listening}><ArrowUp/></button></form>
- <small>Fictional demo · Use made-up contact details only</small></footer></main>
+ <small>{localVoice?"Local speech · ":""}Fictional demo · Use made-up contact details only</small></footer></main>
 }
 
 type Row=Record<string,string>

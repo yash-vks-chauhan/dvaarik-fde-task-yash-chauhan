@@ -31,7 +31,9 @@ Ask “Which 2 BHK homes start under 75 lakh?” Then choose “Book a visit at 
 
 Try “Save my preferences, my name is Anu, 9000000001, 85 lakh, Kondapur, 2 months.” Check the lead score in staff activity. Ask for a human or express frustration to create a staff handover. No real person is paged.
 
-For voice, select a language, allow microphone access, press Talk and review the transcript before sending it. The browser reads the reply aloud. Voice availability depends on the browser and device. Hinglish uses Hindi recognition. Typing stays available.
+For voice, select a language, press the microphone button and allow access. Review or edit the transcript, then press Send. The browser reads the reply aloud. Hinglish uses Hindi recognition and keeps replies in Hinglish even if dictation produces Devanagari. Speech support depends on the browser, its network service and device voices. If recognition times out, you can retry or type. An [optional local transcription mode](docs/verification.md#local-speech) is available for native runs.
+
+Before confirming, try “No, cancel it” or change the phone number. A cancellation clears the pending request. A bad phone correction requires a valid replacement and another review. A later chat cancellation cannot remove a visit that was already confirmed.
 
 ### HTTP examples
 
@@ -46,14 +48,14 @@ Use the same session ID for follow-ups. Each reply includes `reply`, `language`,
 
 ## How it works
 
-- **Brochure retrieval.** [The three-page PDF](output/pdf/sunrise.pdf) is the runtime source. The server indexes each page at startup, narrows context by project or area, and selects the relevant rows for the buyer’s question. It renders exact price ranges from matching rows and returns page references. The language model proposes a structured action and topic. Generated prose cannot supply a price. An unsupported request prompts a handover offer.
+- **Brochure retrieval.** [The three-page PDF](output/pdf/sunrise.pdf) is the runtime source. The server indexes each page at startup, narrows context by project or area, and selects the relevant rows for the buyer’s question. It renders exact price ranges from matching rows and returns page references. The language model proposes a structured action and topic. Generated prose cannot supply a price. Unlisted home types and bedroom counts prompt a handover offer. Broad comparisons search the brochure across projects. “Which one is cheapest?” compares the lowest listed starting prices of the matching homes.
 - **Visits.** The agent asks for missing details and shows a summary. Only an explicit confirmation saves the visit. The server validates future appointments from 10 AM through 6 PM IST inclusive, Monday through Saturday. The database enforces a unique project, date and time. A visit and its outbound event commit together.
 - **Lead scoring.** A purchase within three months earns two points. Four to six months earns one. A longer timeline earns zero. Add one point for a budget at or above the lowest listed starting price and one for an exact brochure locality, ignoring case. Four points is hot, two or three warm, zero or one cold. Ad leads start cold because the form supplies no budget or timeline.
 - **CRM delivery.** Each confirmed visit and hot lead queues a JSON event with `event` and `data`. The event types are `visit.booked` and `lead.hot`. The sender sets `X-Signature` to the lowercase hexadecimal HMAC-SHA256 of the exact UTF-8 bytes, keyed by `WEBHOOK_SECRET`. The same `Idempotency-Key` travels with each retry. After an initial failure the worker waits 1, 2 and 4 seconds between attempts. Failed attempts are logged. Staff can see delivery status and attempt counts. Receivers should deduplicate repeated event IDs.
 
 ## Verification
 
-The test suite uses a fake model and a local HTTP receiver. It includes simultaneous bookings, all four language paths, PDF changes, retry recovery, session persistence and rollback if event creation fails. It needs no paid credentials.
+The test suite uses a fake model and a local HTTP receiver. It replays complete buyer journeys in all four languages, including corrections, cancellations, unsupported property types, duplicate slots, human requests and negated requests. It includes simultaneous bookings, all four language paths, PDF changes, retry recovery, session persistence and rollback if event creation fails. It needs no paid credentials.
 
 For native development use Python 3.12 and Node 22. From the repository root, run these in a virtual environment.
 

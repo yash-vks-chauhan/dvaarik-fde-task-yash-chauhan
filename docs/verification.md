@@ -10,9 +10,25 @@ Use fictional records. Run Python commands from the repository root with the dev
 | Code quality | `ruff check app scripts tests` and `ruff format --check app scripts tests` | No lint errors or formatting drift |
 | Local PostgreSQL | Install optional `pgserver` with `python -m pip install pgserver`, then run `python -m scripts.check_postgres` | A temporary cluster receives four concurrent initializations and 12 requests for the same slot. Expect one visit and one queued event. |
 | Configured model | `python -m scripts.check_model` | Four complete bookings, a hot lead, a handover and five captured events in a temporary database. Fails if the language model silently falls back during the price questions. |
+| Four-language buyer journeys | `python -m scripts.check_buyers` | Run the same scenarios as the offline tests against the selected provider, one isolated database per language. Check unsupported price questions, handover, corrections, cancellations, duplicate refusal and stored fields. |
 | PDF maintenance | `python scripts/brochure.py` | Rebuild the fictional brochure after editing the source. Restart the server to reindex it. |
 
 For a local model without cloud credentials, start Ollama, run `ollama pull qwen2.5:0.5b`, then run `ANTHROPIC_API_KEY='' OLLAMA_MODEL=qwen2.5:0.5b python -m scripts.check_model`. This is a small model for functional checks. Review more varied conversations before relying on its language quality.
+
+## Local speech
+
+Default Talk uses the browser’s speech recognizer. Test on localhost or HTTPS with the microphone enabled. A browser or its speech provider may process your audio remotely. All modes leave an editable draft. Verify the project, date, time and fictional contact fields before sending or confirming.
+
+For an optional local alternative, use the README’s native environment after building the frontend. Start the following server in place of the usual native server. The Docker image uses browser recognition.
+
+```sh
+python -m pip install -r requirements-voice.txt
+LOCAL_SPEECH_MODEL=turbo python -m uvicorn main:app --host 127.0.0.1
+```
+
+The first start downloads multilingual Whisper model weights, roughly 1.6 GB. You can also supply a path to an existing compatible local model directory. Keep this setting out of the Docker environment. The optional endpoint accepts short recordings only from the local computer and is disabled on Vercel. Look for “Local speech” below the input. The browser stops recording on a pause, after 15 seconds or when you press Stop. It sends 16 kHz mono samples to the loopback server. The app keeps no audio files. Only a transcript you choose to send enters the conversation.
+
+Repeat the following in English, Hindi, Hinglish and Telugu. Ask for a price, listen to the answer, then book a visit and check the saved record. Test a denied microphone, a silent recording and an edited phone number. Confirm that a failed recognition leaves typing available. Device voices and recognition quality vary, especially for names, mixed-language speech and numbers.
 
 ## Verify a real webhook locally
 

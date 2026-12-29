@@ -2,12 +2,13 @@ import re
 from datetime import datetime
 
 from . import db
+from .answers import select_facts
+from .brochure import across_projects
+from .intent import CANCEL, DECLINE_VISIT, LEAD, NO, VISIT, YES, change_phone, handover
 from .localize import passage
+from .numbers import normalize
 from .parse import TOPICS, details, language, timing
 from .phrases import say
-
-YES = r"^(yes|yes please|confirm( visit| karo| it)?|book it|ok|sure|haan|ha|hanji|हाँ|हां|पुष्टि करें|నిర్ధారించండి|అవును|avunu)[. !]*$"
-NO = r"^(no|no thanks|cancel( karo)?|stop|नहीं|रद्द करें|రద్దు చేయండి|కాదు)[. !]*$"
 
 
 def display(fields):
@@ -15,15 +16,20 @@ def display(fields):
     return f"{fields['project']} · {dt:%a, %d %b %Y} · {dt:%I:%M %p} IST\n{fields['name']} · {fields['phone']}"
 
 
-def respond(conn, delivery, book, state, raw, guess):
+def respond(conn, delivery, book, state, raw, guess, *, spoken_language=None):
     t = raw.casefold().strip()
-    lang = language(t, state.get("lang"), guess.language if guess else None)
+    lang = spoken_language or language(
+        t, state.get("lang"), guess.language if guess else None
+    )
     state["lang"] = lang
     fields = state.setdefault("fields", {})
     waiting = state.get("waiting", "")
+    original = raw
+    raw = normalize(raw, waiting)
+    t = raw.casefold().strip()
     flow = state.get("flow")
     context = state.pop("offer", None)
-    confirmed = bool(re.fullmatch(YES, t))
+    confirmed = bool(YES.fullmatch(t))
     matches = book.match(t)
     # A model may paraphrase requests but cannot silently change a buyer's project.
     single = matches[0] if len(matches) == 1 else None
@@ -41,6 +47,7 @@ def respond(conn, delivery, book, state, raw, guess):
         }
 
     def prompt(key):
+        state.pop("review", None)
         state["waiting"] = key
         return result(msg(key), choices=list(book.pages) if key == "project" else [])
 
@@ -50,34 +57,34 @@ def respond(conn, delivery, book, state, raw, guess):
         for k in ("date", "time"):
             fields.pop(k, None)
 
-    if re.fullmatch(NO, t) or (guess and guess.action == "cancel" and "cancel" in t):
+    topic = next(
+        (key for key, pattern in TOPICS.items() if re.search(pattern, t)), None
+    )
+    declined = bool(DECLINE_VISIT.search(t))
+    cancel = bool(NO.fullmatch(t) or CANCEL.search(t) or declined)
+    if cancel:
         reset()
-        return result(msg("cancel"))
-    upset = bool(
-        re.search(
-            r"upset|angry|fed up|frustrat|terrible|useless|annoy|नाराज़|गुस्सा|परेशान|కోపం|విసుగు|gussa|bekaar",
-            t,
-        )
-    )
-    human = re.search(
-        r"human|real person|sales (?:agent|team)|someone|speak to|talk to (?:a )?person|insaan|aadmi|team se|इंसान|प्रतिनिधि|टीम से|మనిషి|ప్రతినిధి|వ్యక్తి",
-        t,
-    )
-    if (
-        upset
-        or human
-        or (confirmed and context == "human")
-        or (guess and guess.action == "handover_to_human")
-    ):
-        upset = upset or bool(guess and guess.upset)
+        fields.clear()
+        for key in ("interest", "topic", "bhk", "options"):
+            state.pop(key, None)
+        flow, waiting, context = None, "", None
+
+    reason = handover(t, guess, confirmed and context == "human")
+    if reason:
         contact = {**fields, **details(raw, "")}
         if single:
             contact["project"] = single
-        db.handover_to_human(conn, contact, "upset" if upset else "requested", raw)
+        db.handover_to_human(conn, contact, reason, original)
         reset()
         return result(
-            (msg("sorry") + " " if upset else "") + msg("human"), "handover_to_human"
+            (msg("sorry") + " " if reason == "upset" else "") + msg("human"),
+            "handover_to_human",
         )
+
+    if cancel and (not declined or topic in (None, "Visits")):
+        return result(msg("cancel"))
+    if confirmed and not flow and not context:
+        return result(msg("hello"), choices=list(book.pages))
 
     if waiting == "confirm" and confirmed and not context:
         snapshot = state.get("review")
@@ -93,19 +100,9 @@ def respond(conn, delivery, book, state, raw, guess):
 
     values = details(raw, waiting)
     date, clock = timing(t, waiting)
-    topic = next(
-        (key for key, pattern in TOPICS.items() if re.search(pattern, t)), None
-    )
-    ask_visit = re.search(
-        r"\b(visit|tour|schedule|appointment|site dekh|book (a |my |the )?(slot|site|lakeview|skyline|orchard))\b|विजि|विज़ि|साइट|देखना|సైట్|సందర్శ|చూడా|chudali",
-        t,
-    )
-    wants_lead = re.search(
-        r"save (my |a )?(lead|details|preferences)|my requirements|contact me|call me|callback|interested in buying|खरीदना|సంప్రదించ",
-        t,
-    )
-    if "budget" in values and "timeline" in values:
-        wants_lead = True
+    # Require evidence in the message before starting to collect any details.
+    ask_visit = bool(VISIT.search(t))
+    wants_lead = bool(LEAD.search(t) or ("budget" in values and "timeline" in values))
     if not flow and not ask_visit and not wants_lead and values.get("budget"):
         state["interest"] = {"budget": values["budget"]}
     if topic == "Visits" or re.search(
@@ -113,21 +110,35 @@ def respond(conn, delivery, book, state, raw, guess):
     ):
         ask_visit = False
         topic = "Visits"
-    if confirmed and context == "visit":
-        ask_visit = True
-    if not flow and not ask_visit and not wants_lead and guess and not topic:
-        ask_visit = guess.action == "book_site_visit" and (
-            date or clock or guess.topic == "Unknown"
+    if not flow and not topic and not ask_visit and not wants_lead and guess:
+        ask_visit = guess.action == "book_site_visit" and bool(
+            date
+            or clock
+            or re.search(
+                r"drop by|come (?:in|over|by)|viewing|look around|walk.?through", t
+            )
         )
-        wants_lead = guess.action == "save_lead"
-    if (
-        not flow
-        and not ask_visit
-        and not wants_lead
-        and context == "visit"
-        and (date or clock)
+        wants_lead = guess.action == "save_lead" and bool(
+            re.search(
+                r"reach (?:out|me)|get in touch|follow up|ring me|looking to buy", t
+            )
+        )
+    if context == "visit" and (
+        confirmed or (not flow and not topic and (date or clock))
     ):
         ask_visit = True
+    if declined or topic == "Unknown":
+        ask_visit = wants_lead = False
+    if (
+        flow == "visit"
+        and waiting == "confirm"
+        and change_phone(t)
+        and not values.get("phone")
+    ):
+        fields.pop("phone", None)
+        return prompt("phone")
+    if confirmed and waiting and waiting != "confirm":
+        return prompt(waiting)
     if not flow and wants_lead and not ask_visit:
         fields.update(state.pop("interest", {}))
         if fields.get("project") and not single:
@@ -142,12 +153,23 @@ def respond(conn, delivery, book, state, raw, guess):
         and ("?" in raw or topic in ("Visits", "Unknown"))
         and not (wants_lead or ask_visit)
     )
-    if not is_question:
+    broad = across_projects(t)
+    if (
+        ask_visit
+        and not matches
+        and re.search(
+            r"\b(?:visit|tour|appointment|slot|viewing) (?:at|for|to) (?!a |an |the |my |this |noon|tomorrow|today|next |on |me\b|[0-9]|monday|tuesday|wednesday|thursday|friday|saturday|sunday)[a-z]{3,}",
+            t,
+        )
+    ):
+        fields.pop("project", None)
+    if not (flow and is_question):
         if single:
             fields["project"] = single
-        elif len(matches) > 1 or "compare" in t or "all projects" in t:
+        elif len(matches) > 1 or broad:
             fields.pop("project", None)
     if flow and not is_question:
+        state.pop("review", None)
         state["flow"] = flow
         if waiting == "name" and (single or date or clock) and "phone" not in values:
             values.pop("name", None)
@@ -226,68 +248,22 @@ def respond(conn, delivery, book, state, raw, guess):
         )
 
     if not topic:
-        if guess and guess.action == "answer" and guess.topic != "Unknown":
-            topic = guess.topic
-        elif matches and (len(t.split()) <= 3 or t.startswith("what about")):
+        if matches and (len(t.split()) <= 3 or t.startswith("what about")):
             topic = state.get("topic", "Overview")
-        elif guess:
+        elif guess and guess.action == "answer":
             topic = guess.topic
     if topic == "Greeting":
         return result(msg("hello"), choices=list(book.pages))
-    size = re.search(r"(\d+)\s*(?:bhk|bed|बीएचके|బీహెచ్)", t)
-    bhk = int(size[1]) if size else None
-    if (
-        not bhk
-        and guess
-        and guess.bhk
-        and re.search(r"bedroom|bed room|bhk|बीएचके|బీహెచ్", t)
-    ):
-        bhk = guess.bhk
-    # A question about another property must not redirect an in-progress booking.
-    target = single or (None if len(matches) > 1 else fields.get("project"))
-    if (
-        not matches
-        and topic in ("Homes", "Overview", "Location", "Amenities")
-        and re.search(
-            r"\b(?:at|in|for|of|about) (?!a |the |all |your |these |our |hyderabad|a$|this |each |my |[0-9]|sale|detail|these|rupees|lakhs|crores|inr|available |flats?|homes?|prices?|two |three |four |them|those |any |both |every |buying|rent)[a-z]{3,}",
-            t,
-        )
-    ):
-        topic = "Unknown"
-    if topic == "Homes" and bhk:
-        state["bhk"] = bhk
-    if (
-        not bhk
-        and topic == "Homes"
-        and re.search(r"what about|how about|same|and |price there|वहाँ|అక్కడ", t)
-    ):
-        bhk = state.get("bhk")
-    hits = book.retrieve(
-        target,
-        topic,
-        bhk,
-        values.get("budget") if topic == "Homes" else None,
+    bhk, hits = select_facts(
+        book, state, t, topic, matches, broad, values.get("budget")
     )
-    if len(matches) > 1:
-        hits = [h for h in hits if h["project"] in matches]
-    if topic == "Amenities":
-        # Restrict "Which project has X?" to explicit brochure matches.
-        for pattern, term in [
-            (r"pool", "pool"),
-            (r"\bgym\b", "gym"),
-            (r"coworking|working remotely|workspace", "coworking"),
-            (r"play area", "play area"),
-            (r"jogging", "jogging"),
-        ]:
-            if re.search(pattern, t):
-                hits = [
-                    h for h in hits if any(term in x.casefold() for x in h["passages"])
-                ]
     if not hits:
         state["offer"] = "human"
         return result(msg("unknown"))
     if not flow:
         state["topic"] = topic
+        state["bhk"] = bhk
+        state["options"] = [h["project"] for h in hits]
     if not flow and len(hits) == 1:
         fields["project"] = hits[0]["project"]
     paragraphs = []
@@ -296,37 +272,17 @@ def respond(conn, delivery, book, state, raw, guess):
         if topic != "Location":
             desc += "\n" + "\n".join(passage(x, lang) for x in hit["passages"])
         paragraphs.append(desc)
+    answer = msg("matches") + "\n\n" + "\n\n".join(paragraphs)
+    if declined:
+        return result(answer, sources=hits)
     if not flow:
         state["offer"] = "visit"
     elif waiting == "confirm":
         return result(
-            msg("matches")
-            + "\n\n"
-            + "\n\n".join(paragraphs)
-            + "\n\n"
-            + msg("review")
-            + "\n"
-            + display(state["review"]),
+            answer + "\n\n" + msg("review") + "\n" + display(state["review"]),
             "review",
             sources=hits,
             choices=[msg("confirm"), msg("stop")],
         )
-    end = (
-        msg(state["waiting"])
-        if flow
-        and state.get("waiting")
-        in (
-            "name",
-            "phone",
-            "date",
-            "time",
-            "project",
-            "budget",
-            "location",
-            "timeline",
-        )
-        else msg("ask")
-    )
-    return result(
-        msg("matches") + "\n\n" + "\n\n".join(paragraphs) + "\n\n" + end, sources=hits
-    )
+    end = msg(waiting) if flow and waiting else msg("ask")
+    return result(answer + "\n\n" + end, sources=hits)

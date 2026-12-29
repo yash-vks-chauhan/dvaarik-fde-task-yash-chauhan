@@ -21,6 +21,17 @@ KEYS = [
 ]
 
 
+def across_projects(text):
+    return bool(
+        re.search(
+            r"\b(?:compare|which (?:of (?:the |your )?)?(?:projects?|properties|communities|homes|ones?)|all (?:your )?(?:projects|homes|properties)|other projects|any projects?|kaun\s*(?:se|sa|si)|sabhi|saare|anni projects)\b"
+            r"|किस प्रोजेक्ट|कौन[ -]?(?:से|सा|सी)|किन प्रोजेक्ट|सभी|सारे|तुलना|ఏ(?:యే)? ప్రాజెక్ట|అన్ని|పోల్చ",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
 class Brochure:
     def __init__(self, path=PDF):
         self.pages = {}
@@ -51,6 +62,7 @@ class Brochure:
             "lakeview": (
                 "lake view",
                 "लेकव्यू",
+                "लेक्विव",
                 "लेक व्यू",
                 "లేక్‌వ్యూ",
                 "లేక్ వ్యూ",
@@ -78,11 +90,7 @@ class Brochure:
         """Narrow the model's context by project before it chooses a fact or action."""
         matches = self.match(text)
         previous = state.get("fields", {}).get("project")
-        if (
-            not matches
-            and previous in self.pages
-            and not re.search(r"compare|all projects|other", text, re.IGNORECASE)
-        ):
+        if not matches and previous in self.pages and not across_projects(text):
             matches = [previous]
         return {k: self.pages[k] for k in matches} if matches else self.pages
 
@@ -96,7 +104,7 @@ class Brochure:
                 values = [
                     p[h]
                     for h in ("Home A", "Home B")
-                    if (not bhk or p[h].startswith(f"{bhk} BHK"))
+                    if (bhk is None or p[h].startswith(f"{bhk} BHK"))
                     and (budget is None or self.lower(p[h]) <= budget)
                 ]
             else:

@@ -8,17 +8,18 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from . import db
+from . import db, speech
 from .agent import respond
 from .brochure import PDF, Brochure
 from .model import Model
+from .numbers import normalize
 from .parse import PHONE
 
 BASE = Path(__file__).resolve().parents[1]
@@ -29,6 +30,7 @@ WEB = BASE / "web/dist"
 class Message(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     language: str | None = Field(None, pattern=r"^(en|hi|mix|te)$")
+    spoken: bool = False
     session_id: str = Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_.:-]+$")
     message: str = Field(min_length=1, max_length=900)
 
@@ -41,7 +43,14 @@ class AdLead(BaseModel):
     source: str = Field(min_length=1, max_length=50)
 
 
-def create_app(url=None, model=None, delivery_options=None, token=None, worker=True):
+def create_app(
+    url=None,
+    model=None,
+    delivery_options=None,
+    token=None,
+    worker=True,
+    recognizer=None,
+):
     hosted = bool(os.getenv("VERCEL"))
     url = url or os.getenv("DATABASE_URL")
     if hosted and not url:
@@ -85,6 +94,8 @@ def create_app(url=None, model=None, delivery_options=None, token=None, worker=T
         engine.dispose()
 
     api = FastAPI(title="Sunrise Homes", lifespan=lifespan)
+    if recognizer and not hosted:
+        speech.install(api, recognizer)
     api.state.engine = engine
     api.state.delivery = delivery
 
@@ -106,8 +117,9 @@ def create_app(url=None, model=None, delivery_options=None, token=None, worker=T
                 delivery.flush()
 
     @api.get("/api/info")
-    def info():
+    def info(request: Request):
         return {
+            "local_voice": bool(recognizer and not hosted and speech.local(request)),
             "model": model.name,
             "projects": list(book.pages),
             "remote": bool(delivery.url),
@@ -141,13 +153,21 @@ def create_app(url=None, model=None, delivery_options=None, token=None, worker=T
             }
             # Never forward contact fields from a pending form to a remote model.
             if state.get("waiting") in ("phone", "name", "confirm") or re.search(
-                PHONE, data.message
+                PHONE, normalize(data.message)
             ):
                 guess = None
             else:
                 guess = model.decide(context)
             with engine.begin() as conn:
-                answer = respond(conn, delivery, book, state, data.message, guess)
+                answer = respond(
+                    conn,
+                    delivery,
+                    book,
+                    state,
+                    data.message,
+                    guess,
+                    spoken_language=data.language if data.spoken else None,
+                )
                 answer["model"] = (
                     model.name
                     if guess
