@@ -1,7 +1,7 @@
 import {useState,useRef,useEffect} from 'react'
 import {createRoot} from 'react-dom/client'
 import {languages, useVoice, type Language} from './voice'
-import {ArrowUp,AudioLines,BookOpen,CalendarDays,ChevronDown,Headphones,MessageCircle,Mic,Plus,RefreshCw,Square,Sunrise,Users,Volume2,VolumeX,Webhook,ArrowUpRight,Home} from 'lucide-react'
+import {ArrowUp,BookOpen,CalendarDays,Headphones,MessageCircle,Mic,Plus,RefreshCw,Square,Sunrise,Users,Volume2,VolumeX,Webhook,ArrowUpRight,Home} from 'lucide-react'
 import './style.css'
 
 type Info={local_voice:boolean,projects:string[],model:string,remote:boolean,protected:boolean}
@@ -20,6 +20,10 @@ const intro={
  hi:"हैदराबाद में हमारे तीन प्रोजेक्ट देखें, कीमतें जानें या साइट विज़िट बुक करें।",
  mix:"Hyderabad ke teen projects dekhiye, prices compare kijiye ya visit book kijiye.",
  te:"హైదరాబాద్‌లో మా మూడు ప్రాజెక్టులను చూడండి, ధరలు తెలుసుకోండి లేదా సందర్శన బుక్ చేసుకోండి."
+}
+const messageHint={
+ en:"Ask about a home or a site visit…",hi:"घर या साइट विज़िट के बारे में पूछें…",
+ mix:"Ghar ya site visit ke baare mein poochhein…",te:"ఇల్లు లేదా సైట్ సందర్శన గురించి అడగండి…"
 }
 const storage='sunrise-desk-v1'
 function App(){
@@ -56,13 +60,13 @@ function Desk({localVoice}:{localVoice:boolean}){
     if(!r.ok)throw Error()
     const turn:Turn=await r.json()
     show(a=>[...a,turn]);change(turn.language)
-    if(voice.enabled)voice.speak(turn.reply,turn.language)
+    if(voice.enabled){try{voice.speak(turn.reply,turn.language)}catch{voice.warn("Voice unavailable. The full reply is in chat.")}}
    }catch{dictated.current=spoken;fail("No reply received. Check your connection and try again.");set(s);show(a=>a.slice(0,-1))}
    finally{wait(false);input.current?.focus()}
  }
  return <main className="desk">
  <div className="tools"><div><span className="dot"/>Sunrise assistant</div><div>
- <label><select disabled={busy||voice.listening} aria-label="Conversation language" value={lang} onChange={e=>change(e.target.value as Language)}>{Object.entries(languages).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select><ChevronDown/></label>
+ <label><select disabled={busy||voice.listening} aria-label="Conversation language" value={lang} onChange={e=>change(e.target.value as Language)}>{Object.entries(languages).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select></label>
  <button className="icon" title={voice.enabled?"Mute replies":"Read replies aloud"} onClick={voice.mute}>{voice.enabled?<Volume2/>:<VolumeX/>}</button>
  <button className="icon" disabled={busy||voice.listening} title="New conversation" onClick={()=>{window.speechSynthesis?.cancel();dictated.current=false;show([]);set("");session(crypto.randomUUID());fail("");voice.warn("")}}><Plus/></button>
  </div></div>
@@ -81,7 +85,7 @@ function Desk({localVoice}:{localVoice:boolean}){
  <footer>{(voice.warning||error||voice.listening)&&<p role="status">{voice.processing?"Transcribing on this computer…":voice.listening?"Listening…":error||voice.warning}</p>}
  <form onSubmit={e=>{e.preventDefault();send(text,dictated.current)}}>
  <button type="button" className={voice.listening?"listening":"talk"} aria-label={voice.listening?"Stop listening":"Talk"} title={localVoice?"Transcribe on this computer":"Use browser speech recognition"} disabled={busy||voice.processing} onClick={voice.toggle}>{voice.listening?<Square/>:<Mic/>}</button>
- <input aria-label="Message" ref={input} maxLength={900} value={text} readOnly={voice.listening} onChange={e=>{if(!e.target.value)dictated.current=false;set(e.target.value)}} placeholder="Ask about a home or a site visit…" />
+ <input aria-label="Message" ref={input} maxLength={900} value={text} readOnly={voice.listening} onChange={e=>{if(!e.target.value)dictated.current=false;set(e.target.value)}} placeholder={messageHint[lang]} />
  <button className="send" aria-label="Send message" disabled={!text.trim()||busy||voice.listening}><ArrowUp/></button></form>
  <small>{localVoice?"Local speech · ":""}Fictional demo · Use made-up contact details only</small></footer></main>
 }
