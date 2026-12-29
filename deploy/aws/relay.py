@@ -9,6 +9,18 @@ import time
 import httpx
 
 
+def dispatchable(conn, started):
+    """Let the creating request dispatch first, with a grace period for cold starts."""
+    now = time.time()
+    return conn.execute(
+        """SELECT id FROM events
+           WHERE status IN ('pending','sending') AND due<=?
+           AND (created>=? OR due<=?)
+           ORDER BY created DESC LIMIT 4""",
+        (now, started, now - 20),
+    ).fetchall()
+
+
 def update_snapshot(store, key, change):
     from botocore.exceptions import ClientError
 

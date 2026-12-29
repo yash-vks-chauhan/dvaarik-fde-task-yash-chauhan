@@ -81,6 +81,17 @@ def test_recommend_and_follow_up(desk):
     compare = chat(no["choices"][0])
     assert len(compare["properties"]) == 3
     assert len(compare["comparison"]["rows"]) == 6
+    anywhere = chat(
+        {
+            "en": "Recommend homes under 40 lakh",
+            "hi": "40 लाख में घर सुझाइए",
+            "mix": "40 lakh mein ghar suggest karo",
+            "te": "40 లక్షల్లో ఇల్లు సూచించండి",
+        }[lang],
+        sid="new",
+    )
+    assert anywhere["reply"] == say("no_match", lang)
+    assert anywhere["choices"] == [say("compare", lang)]
 
 
 def test_review_edit_and_invite(desk):
@@ -151,6 +162,33 @@ def test_slot_taken_after_review(desk):
     assert chat("11:30 AM", sid="b")["action"] == "review"
     assert chat(yes, sid="b")["visit"]["time"] == "11:30"
     assert len(c.get("/api/admin").json()["events"]) == 2
+
+
+def test_dispatch_only_new_and_overdue_events(monkeypatch):
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE events(id,status,created,due)")
+    con.executemany(
+        "INSERT INTO events VALUES(?,?,?,?)",
+        [
+            ("fresh", "pending", 99, 99),
+            ("other", "pending", 96, 96),
+            ("retrying", "pending", 40, 99),
+            ("stale", "sending", 39, 78),
+            ("future", "pending", 39, 103),
+            ("done", "delivered", 30, 35),
+        ],
+    )
+    monkeypatch.setattr(relay, "time", Mock(time=lambda: 100))
+    assert relay.dispatchable(con, 98) == [("fresh",), ("stale",)]
+    assert relay.dispatchable(con, 100) == [("stale",)]
+    monkeypatch.setattr(relay, "time", Mock(time=lambda: 120))
+    assert relay.dispatchable(con, 120) == [
+        ("fresh",),
+        ("other",),
+        ("retrying",),
+        ("stale",),
+    ]
+    con.close()
 
 
 @pytest.mark.parametrize("success", [True, False])

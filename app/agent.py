@@ -302,7 +302,7 @@ def respond(
         return result(msg("hello"), choices=list(book.pages))
     bhk, hits = select_facts(book, state, t, topic, matches, broad, budget)
     if not hits:
-        if not flow and topic == "Homes" and budget and matches:
+        if not flow and topic == "Homes" and budget:
             state["offer"] = "compare"
             return result(msg("no_match"), choices=[msg("compare")])
         state["offer"] = "human"

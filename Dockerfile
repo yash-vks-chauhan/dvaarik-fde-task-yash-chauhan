@@ -12,7 +12,8 @@ COPY requirements*.txt ./
 RUN pip install --no-cache-dir -r requirements-dev.txt
 COPY . .
 COPY --from=frontend /web/dist /srv/web/dist
-RUN useradd -m sunrise
+# Keep source root-owned and readable even when the checkout used umask 077.
+RUN useradd -m sunrise && chgrp -R sunrise /srv && chmod -R g+rX /srv
 USER sunrise
 EXPOSE 8000
 CMD ["uvicorn","main:app","--host","0.0.0.0","--port","8000"]

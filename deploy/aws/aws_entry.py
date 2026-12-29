@@ -13,6 +13,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from mangum import Mangum
+from relay import dispatchable
 
 from app import db
 from app.main import create_app
@@ -130,15 +131,12 @@ def desk(url, model=None):
 static = Mangum(desk("sqlite://"), lifespan="off")
 
 
-def dispatch_due(file):
+def dispatch_due(file, started):
     """Only dispatch durable events. Later requests recover unclaimed jobs."""
     if not invoker:
         return
     with sqlite3.connect(file) as conn:
-        items = conn.execute(
-            "SELECT id FROM events WHERE status IN ('pending','sending') AND due<=? ORDER BY due LIMIT 4",
-            (time.time(),),
-        ).fetchall()
+        items = dispatchable(conn, started)
     conn.close()
     for (event_id,) in items:
         try:
@@ -183,6 +181,7 @@ def dispatch(event, context):
             file = Path(folder) / "desk.db"
             with snapshot["Body"] as body:
                 file.write_bytes(gzip.decompress(body.read()))
+            started = time.time()
             app = desk("sqlite:///" + str(file), model)
             try:
                 if write:
@@ -196,7 +195,7 @@ def dispatch(event, context):
             finally:
                 app.state.engine.dispose()
             if not write and response["statusCode"] == 200:
-                dispatch_due(file)
+                dispatch_due(file, started)
             if not write or not 200 <= response["statusCode"] < 300:
                 return response
             try:
@@ -212,7 +211,7 @@ def dispatch(event, context):
                 if exc.response["ResponseMetadata"]["HTTPStatusCode"] not in (409, 412):
                     raise
                 continue
-            dispatch_due(file)
+            dispatch_due(file, started)
             return response
     return error(409, "Another request just arrived. Please try again.")
 

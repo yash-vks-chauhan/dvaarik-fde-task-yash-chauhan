@@ -256,14 +256,14 @@ export function VisitTools({
               {p.fit && turn.properties && turn.properties.length > 1 && (
                 <div className="fit">{p.fit}</div>
               )}
-              {active && (
+              {active && turn.suggestions?.length ? (
                 <button
                   disabled={disabled}
                   onClick={() => choose(t[12] + " · " + p.project)}
                 >
                   {t[12]} · {p.project}
                 </button>
-              )}
+              ) : null}
             </section>
           ))}
         </div>
