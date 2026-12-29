@@ -29,11 +29,11 @@ Use invented contact details only. Keep `.env` outside Git. A configured provide
 
 Ask “Which 2 BHK homes start under 75 lakh?” Then choose “Book a visit at Orchard on Saturday at 11 AM.” Enter a fictional name and 10-digit Indian mobile number. Check the details and confirm. A second buyer requesting the same slot should be refused. The project and time determine availability, so a different project can accept that slot.
 
-Try “Save my preferences, my name is Anu, 9000000001, 85 lakh, Kondapur, 2 months.” Check the lead score in staff activity. Ask for a human or express frustration to create a staff handover. No real person is paged.
+Try “Save my preferences, my name is Anu, 9000000001, 85 lakh, Kondapur, 2 months.” Check the lead score in staff activity. Ask for a human or express frustration to create a staff handover. The desk then asks for a name and number so staff can call back. Sharing them is optional. No real person is paged.
 
 For voice, select a language, press the microphone button and allow access. Review or edit the transcript, then press Send. The browser reads the reply aloud. Hinglish uses Hindi recognition and keeps replies in Hinglish even if dictation produces Devanagari. Speech support depends on the browser, its network service and device voices. If recognition times out, you can retry or type. An [optional local transcription mode](docs/verification.md#local-speech) is available for native runs.
 
-Before confirming, try “No, cancel it” or change the phone number. A cancellation clears the pending request. A bad phone correction requires a valid replacement and another review. A later chat cancellation cannot remove a visit that was already confirmed.
+Before confirming, try “No, cancel it” or change the phone number. A cancellation clears the pending request. A bad phone correction requires a valid replacement and another review. After a visit is confirmed, “cancel my visit” or “reschedule my visit” sends staff a request with the visit details. The reply says that the original visit is still booked until they act. Chat never removes a confirmed visit or books a second one in its place.
 
 ### HTTP examples
 

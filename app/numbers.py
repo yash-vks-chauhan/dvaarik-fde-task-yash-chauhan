@@ -52,6 +52,9 @@ QUANTITY = re.compile(
     rf"(?<!\w)({NUMBER})(?:[ -]({DIGITS}))?(?=[\s-]+(?:{UNIT}))",
     re.IGNORECASE,
 )
+CLOCK_WORD = re.compile(
+    rf"(?<!\w)((?:half|quarter) (?:past|to) )({NUMBER})(?!\w)", re.IGNORECASE
+)
 PHONE_WORDS = re.compile(
     rf"(?<!\w)(?:{DIGITS})(?:[ ,.-]+(?:{DIGITS})){{9}}(?!\w)", re.IGNORECASE
 )
@@ -75,6 +78,7 @@ def normalize(raw, waiting=""):
         return str(n)
 
     text = QUANTITY.sub(amount, text)
+    text = CLOCK_WORD.sub(lambda m: m[1] + str(VALUES[m[2].casefold()]), text)
     if waiting in ("time", "budget", "timeline") and text.casefold() in VALUES:
         text = str(VALUES[text.casefold()])
     return text

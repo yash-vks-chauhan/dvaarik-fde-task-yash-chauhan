@@ -4,7 +4,23 @@ from datetime import datetime
 from . import db
 from .answers import RECOMMEND, cards, comparison_rows, select_facts
 from .brochure import across_projects
-from .intent import CANCEL, DECLINE_VISIT, LEAD, NO, VISIT, YES, change_phone, handover
+from .intent import (
+    BOOK,
+    CANCEL,
+    CHANGE,
+    DECLINE_VISIT,
+    KEEP_VISIT,
+    LEAD,
+    MY_VISIT,
+    NO,
+    VISIT,
+    YES,
+    change_name,
+    change_phone,
+    handover,
+    side_question,
+    visit_change,
+)
 from .localize import passage
 from .numbers import normalize
 from .parse import TOPICS, details, language, timing
@@ -15,6 +31,10 @@ from .visits import calendar_file, slots, visit_card
 def display(fields):
     dt = datetime.fromisoformat(fields["date"] + "T" + fields["time"])
     return f"{fields['project']} · {dt:%a, %d %b %Y} · {dt:%I:%M %p} IST\n{fields['name']} · {fields['phone']}"
+
+
+def today():
+    return db.now().date().isoformat()
 
 
 def respond(
@@ -90,8 +110,33 @@ def respond(
     topic = next(
         (key for key, pattern in TOPICS.items() if re.search(pattern, t)), None
     )
-    declined = bool(DECLINE_VISIT.search(t))
-    cancel = bool(NO.fullmatch(t) or CANCEL.search(t) or declined)
+    if not topic and matches and re.search(r"\bhow much\b", t):
+        topic = "Homes"
+    change = None if flow else visit_change(t)
+    if change and not handover(t, None, False):
+        booked = [v for v in state.get("booked", []) if v["date"] >= today()]
+        named = [v for v in booked if v["project"] in matches]
+        if booked:
+            visits = named or booked
+            summary = "\n".join(display(v) for v in visits)
+            if change == "keep":
+                return result(msg("booked") + "\n" + summary)
+            for visit in visits:
+                # Repeating the request should not create more work for staff.
+                if visit.get("request") != change:
+                    visit["request"] = change
+                    db.handover_to_human(
+                        conn, visit, change, f"{original} [{display(visit)}]"
+                    )
+            key = "cancel_booked" if change == "cancel visit" else "move_booked"
+            return result(msg(key) + "\n" + summary, "handover_to_human")
+        if change != "keep" and MY_VISIT.search(t):
+            state["offer"] = "human"
+            return result(msg("no_booking"))
+    keep = bool(KEEP_VISIT.search(t))
+    declined = bool(DECLINE_VISIT.search(t)) and not keep
+    cancel = bool(NO.fullmatch(t) or (CANCEL.search(t) and not keep) or declined)
+    skipped = cancel and flow == "callback"
     if cancel:
         reset()
         fields.clear()
@@ -99,17 +144,30 @@ def respond(
             state.pop(key, None)
         flow, waiting, context = None, "", None
 
-    reason = handover(t, guess, confirmed and context == "human")
+    reason = handover(
+        t,
+        guess,
+        confirmed and context == "human",
+        factual=bool(topic or matches or flow),
+    )
     if reason:
         contact = {**fields, **details(raw, "")}
         if single:
             contact["project"] = single
-        db.handover_to_human(conn, contact, reason, original)
+        saved = db.handover_to_human(conn, contact, reason, original)
         reset()
-        return result(
-            (msg("sorry") + " " if reason == "upset" else "") + msg("human"),
-            "handover_to_human",
-        )
+        reply = (msg("sorry") + " " if reason == "upset" else "") + msg("human")
+        if not contact.get("phone"):
+            # Staff already have the request. Contact details only complete it.
+            state["handover"] = saved["id"]
+            state["flow"] = "callback"
+            state["waiting"] = "phone" if contact.get("name") else "name"
+            if contact.get("name"):
+                fields["name"] = contact["name"]
+            reply += " " + msg("phone" if contact.get("name") else "callback")
+        return result(reply, "handover_to_human")
+    if skipped:
+        return result(msg("callback_skip"))
 
     if cancel and (not declined or topic in (None, "Visits")):
         return result(msg("cancel"))
@@ -122,6 +180,7 @@ def respond(
             status, visit = db.book_site_visit(conn, delivery, **snapshot)
             if visit:
                 reset()
+                state["booked"] = [*state.get("booked", []), dict(visit)][-5:]
                 response = result(
                     msg("booked") + "\n" + display(visit), "book_site_visit"
                 )
@@ -143,6 +202,20 @@ def respond(
     # Require evidence in the message before starting to collect any details.
     ask_visit = bool(VISIT.search(t))
     wants_lead = bool(LEAD.search(t) or ("budget" in values and "timeline" in values))
+    if waiting == "name" and values.get("name"):
+        wants_lead = False  # "Call me Meera" answers the pending question.
+    if (
+        not flow
+        and not wants_lead
+        and values.get("budget")
+        and "budget" not in t
+        and re.search(
+            r"\b(?:above|over|more than|costs?|zyada)\b|से ऊपर|ज़्यादा|కంటే ఎక్కువ", t
+        )
+    ):
+        # A price floor or claim is not a budget, but it is a question about prices.
+        topic = topic or "Homes"
+        values.pop("budget")
     if not flow and not ask_visit and not wants_lead and values.get("budget"):
         state["interest"] = {"budget": values["budget"]}
     if topic == "Visits" or re.search(
@@ -177,8 +250,36 @@ def respond(
     ):
         fields.pop("phone", None)
         return prompt("phone")
+    if (
+        flow == "visit"
+        and waiting == "confirm"
+        and change_name(t)
+        and not values.get("name")
+    ):
+        fields.pop("name", None)
+        return prompt("name")
     if confirmed and waiting and waiting != "confirm":
         return prompt(waiting)
+    # A question during a form must not be saved as an answer or change the project.
+    aside = bool(
+        flow
+        and waiting
+        and side_question(t, waiting)
+        and not (date or clock or values.get("phone") or values.get("name"))
+    )
+    if flow == "visit" and waiting != "project" and not aside and single:
+        # "Lakeview price" is a question even without a question mark.
+        aside = topic == "Homes" and not CHANGE.search(t) and not (date or clock)
+    if aside and ask_visit and topic and not BOOK.search(t):
+        ask_visit = False
+    if aside and not topic and not (ask_visit or wants_lead):
+        topic = (
+            guess.topic
+            if guess and guess.action == "answer" and guess.topic != "Greeting"
+            else "Overview"
+            if matches and re.search(r"\babout\b", t)
+            else "Unknown"
+        )
     if not flow and wants_lead and not ask_visit:
         fields.update(state.pop("interest", {}))
         if fields.get("project") and not single:
@@ -190,7 +291,11 @@ def respond(
     # A question mid-booking should not overwrite the pending fields.
     is_question = (
         topic
-        and ("?" in raw or topic in ("Visits", "Unknown"))
+        and (
+            aside
+            or ("?" in raw and not CHANGE.search(t))
+            or topic in ("Visits", "Unknown")
+        )
         and not (wants_lead or ask_visit)
     )
     broad = across_projects(t)
@@ -216,6 +321,16 @@ def respond(
         if flow == "lead" and not single and "location" in values:
             fields.pop("project", None)
         fields.update(values)
+        if state.get("handover") and fields.get("phone"):
+            db.add_contact(conn, state["handover"], fields.get("name"), fields["phone"])
+            if fields.get("name"):
+                state.pop("handover")
+        if flow == "callback":
+            for key in ("name", "phone"):
+                if not fields.get(key):
+                    return prompt(key)
+            reset()
+            return result(msg("callback_saved"))
         if date:
             fields["date"] = date
         elif re.search(r"\b\d{4}-\d{1,2}-\d{1,2}\b", t):
@@ -286,21 +401,39 @@ def respond(
         )
 
     budget = values.get("budget")
+    prior = None if flow else state.get("interest", {}).get("budget")
     if not flow and topic in (None, "Overview", "Homes", "Location"):
         advice = RECOMMEND.search(t)
-        prior = state.get("interest", {}).get("budget")
-        if not budget and prior and (advice or (single and not topic)):
+        if not budget and advice and not single:
             budget = prior
+        # A fresh suggestion should not stay inside the last project discussed.
+        broad = broad or bool(
+            not matches and re.search(r"recommend|suggest|सुझा|sujha|సూచించ", t)
+        )
         if budget or advice:
             topic = "Homes"
     if not topic:
-        if matches and (len(t.split()) <= 3 or t.startswith("what about")):
+        who = re.search(r"\b(?:who|why)\b|किसने|ఎవరు", t)
+        if matches and not who and (len(t.split()) <= 3 or t.startswith("what about")):
             topic = state.get("topic", "Overview")
         elif guess and guess.action == "answer":
             topic = guess.topic
     if topic == "Greeting":
         return result(msg("hello"), choices=list(book.pages))
     bhk, hits = select_facts(book, state, t, topic, matches, broad, budget)
+    if not hits and flow:
+        # Keep the pending step in view instead of asking a second question.
+        if waiting == "confirm" and state.get("review"):
+            return result(
+                msg("not_listed")
+                + "\n\n"
+                + msg("review")
+                + "\n"
+                + display(state["review"]),
+                "review",
+                choices=[msg("confirm"), msg("stop")],
+            )
+        return result(msg("not_listed") + (" " + msg(waiting) if waiting else ""))
     if not hits:
         if not flow and topic == "Homes" and budget:
             state["offer"] = "compare"
@@ -322,7 +455,11 @@ def respond(
         "Possession",
         "Location",
     ):
-        properties = cards(book, hits, lang, budget if topic == "Homes" else None)
+        # Compare a named project with an earlier budget without hiding its homes.
+        limit = budget or (prior if single else None)
+        properties = cards(
+            book, hits, lang, limit if topic in ("Homes", "Overview") else None
+        )
     reasons = {p["project"]: p["fit"] for p in properties}
     for hit in hits:
         desc = hit["project"] + " · " + hit["location"]

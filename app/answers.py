@@ -47,10 +47,13 @@ def cards(book, hits, lang, budget):
         homes = comparison_rows([hit], single=True)
         fit = ""
         if homes and budget:
-            within = all(row["max_lakh"] <= budget for row in homes)
-            fit = say("within" if within else "partial", lang).format(
-                amount=f"{budget:g}"
-            )
+            if all(row["max_lakh"] <= budget for row in homes):
+                key = "within"
+            elif any(row["min_lakh"] <= budget for row in homes):
+                key = "partial"
+            else:
+                key = "above"
+            fit = say(key, lang).format(amount=f"{budget:g}")
         result.append(
             {
                 "project": hit["project"],

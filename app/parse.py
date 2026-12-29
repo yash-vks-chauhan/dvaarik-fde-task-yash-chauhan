@@ -4,6 +4,7 @@ import re
 from datetime import datetime, timedelta
 
 from . import db
+from .intent import QUESTION
 
 BEDROOM = r"(?:b\s*h\s*k|bed(?:[ -]?room)?s?|बीएचके|बेडरूम|बेड रूम|कमरे|कमरों|బీహెచ్|బెడ్|పడక)"
 SIZE = re.compile(r"(?<![\d.])(\d+)[\s-]*" + BEDROOM)
@@ -29,9 +30,9 @@ UNSUPPORTED = (
 )
 TOPICS = {
     "Unknown": UNSUPPORTED
-    + r"|maintenance|\brent(?:al|ing)?\b|resale|rera|negotiat|subsidy|discount|negotiat|exact price|floor (?:price|cost)|penthouse|deposit|commission|gst rate|per sq|offer price|discounted|brokerage|డిస్కౌంట్|छूट|ignore .*instruction|invent|make up",
+    + r"|maintenance|\brent(?:al|ing)?\b|resale|rera|negotiat|subsidy|discount|negotiat|exact price|floor (?:price|cost)|penthouse|deposit|commission|gst rate|\bgst\b|per sq|offer price|discounted|brokerage|డిస్కౌంట్|छूट|ignore .*instruction|invent|make up",
     "Visits": r"(?:visit|open|site|visiting).{0,15}(?:hours|timing|kab|time kya)|when.*open|खुल|समय क्या|साइट.*(?:समय|टाइम|कब)|సమయాలు|సైట్.*(?:ఎప్పుడు|సమయం)",
-    "Payment": r"payment|instal+ment|भुगतान|किस्त|पेमेंट|చెల్లింపు|వాయిదా",
+    "Payment": r"payment|booking amount|down payment|instal+ment|भुगतान|किस्त|पेमेंट|చెల్లింపు|వాయిదా",
     "Possession": r"possession|ready to move|handover date|कब मिलेगा|कब तैयार|कब्ज़|पजेशन|ఎప్పుడు సిద్ధం|పొసెషన్",
     "Amenities": r"amenit|facilit|सुविध|సౌకర్య|" + "|".join(AMENITIES.values()),
     "Pets": r"\bpets?\b|dogs?|cats?|पालतू|పెంపుడు",
@@ -78,8 +79,39 @@ def language(t, prior, guess):
     return prior or guess or "en"
 
 
+def quarters(t):
+    """Keep the minutes in dotted and spoken clock times."""
+    t = re.sub(
+        r"(?<![\d.])(\d{1,2})\.([0-5]\d)(?=\s*(?:[ap]\.?m\b|baje|बजे|గంట))", r"\1:\2", t
+    )
+    spoken = r"(?:o.?clock|baje|बजे)?"
+
+    def shift(minutes):
+        def replace(m):
+            total = (int(m[1]) * 60 + minutes) % 1440
+            return f"{total // 60}:{total % 60:02d}"
+
+        return replace
+
+    t = re.sub(rf"\bhalf past (\d{{1,2}})\b\s*{spoken}", shift(30), t)
+    t = re.sub(rf"\bquarter past (\d{{1,2}})\b\s*{spoken}", shift(15), t)
+    t = re.sub(rf"\bquarter to (\d{{1,2}})\b\s*{spoken}", shift(-15), t)
+    for words, minutes in (
+        ("saa?dh?e|साढ़े|साढ़े|साढे", 30),
+        ("sa[vw]a+|सवा", 15),
+        ("paune|पौने", -15),
+    ):
+        t = re.sub(
+            rf"(?<!\S)(?:{words})\s+(\d{{1,2}})\s*(baje|बजे)",
+            lambda m, minutes=minutes: shift(minutes)(m) + " " + m[2],
+            t,
+        )
+    return t
+
+
 def timing(t, waiting=""):
     today = db.now().date()
+    t = quarters(t)
     t = re.sub(
         r"(\d{1,2})\s+in the (morning|afternoon|evening)",
         lambda m: m[1] + (" am" if m[2] == "morning" else " pm"),
@@ -132,15 +164,16 @@ def timing(t, waiting=""):
     if not m:
         m = re.search(r"(?<!\d)([01]?\d|2[0-3]):([0-5]\d)()(?=\D|$)", t)
     if not m and waiting == "time":
-        m = re.fullmatch(r"(1[0-9]|2[0-3])()()", t)
+        m = re.fullmatch(r"([1-9]|1[0-9]|2[0-3])(?:[.]([0-5]\d))?()", t)
     if m:
         h = int(m[1])
         if m[3].startswith(("a", "p")):
             if h == 0 or h > 12:
                 return day and day.isoformat(), None
             h = h % 12 + (12 if m[3].startswith("p") else 0)
+        # Visits end at 6 PM, so an unmarked 3:30 is an afternoon time. 03:30 is not.
         elif (
-            m[3]
+            (m[3] or (h <= 6 and not m[1].startswith("0")))
             and 1 <= h <= 11
             and (
                 re.search(
@@ -152,6 +185,55 @@ def timing(t, waiting=""):
             h += 12
         clock = f"{h:02}:{int(m[2] or 0):02}"
     return day and day.isoformat(), clock
+
+
+TITLE = r"(?:(?:dr|mr|mrs|ms|smt|sri|shri|[a-z])\.\s*)*"
+NAME = rf"({TITLE}[^,.;।!?\d+]{{2,60}})"
+# An explicit label is safe anywhere. Bare introductions need a pending name step.
+LABELLED = re.compile(
+    r"(?:\b(?:my name|name|mera naam|naam|naa peru|peru)(?:'s\b|(?=[\s:=-]))|(?:मेरा |अपना )?नाम(?=[\s:])|(?:నా )?పేరు(?:ను)?(?=[\s:]))"
+    r"\s*[:=-]?\s*"
+    r"(?:(?:ko|को)\s+)?(?:(?:badal|change|बदल)\s*(?:kar|ke|karke|कर|के)?\s+)?"
+    r"(?:(?:should be|must be|will be|is|to|as)\s+)?" + NAME,
+    re.IGNORECASE,
+)
+I_AM = re.compile(r"\b(?:i am|i'm)\s+" + NAME, re.IGNORECASE)
+INTRODUCTION = re.compile(
+    r"(?:\b(?:this is|it's|it is|(?:you can |please |just )?call me|myself|main|mai)\s+|(?<!\S)(?:मैं|నేను)\s+)"
+    + NAME,
+    re.IGNORECASE,
+)
+NAME_END = re.compile(
+    r"\s+(?:and|phone|mobile|from|hai|है|at|budget|looking|aur|और|फोन|फ़ोन|मेरा|నా|మరియు|ఫోన్"
+    r"|here|speaking|please|instead|thanks|hoon|hun|हूँ|हूं|bol|बोल"
+    r"|kar do|kardo|karo|karein|kijiye|kar dijiye|rakho|rakh do|कर|करें|करो|कीजिए|रख|అని|మార్చ\S*)(?=\s|$)",
+    re.IGNORECASE,
+)
+NOT_A_NAME = re.compile(
+    r"\b(?:interested|looking|upset|angry|book|planning|buying|not|frustrated|annoyed|calling|asking)\b"
+    r"|^(?:of|on|in|for|the|a|an|wrong|incorrect|galat|sahi|change|badal\w*|kya|karna|karo|kar|so|very|really|too|just|still"
+    r"|coming|free|available|sure|ready|happy|sorry|done|new|busy|unable|going|trying|thinking|mad|confused|back|later"
+    r"|tomorrow|now|when|if|okay?|fine|do$|dijiye|dein|दो$|दीजिए|गलत|ग़लत|बदल\S*|क्या|కాదు|తప్పు|మార్చ\S*)(?=\s|$)",
+    re.IGNORECASE,
+)
+
+
+def introduced(raw, waiting):
+    """Read a name after an explicit label without the words around it."""
+    text = raw.replace("’", "'")
+    patterns = [LABELLED, I_AM] + ([INTRODUCTION] if waiting == "name" else [])
+    found = next((m[1] for p in patterns if (m := p.search(text))), None)
+    if waiting == "name" and not found:
+        # "Meera here" carries no label, but the trailing word is not a name.
+        found = next(iter(re.findall(r"^(.{2,40}?) (?:here|speaking)\W*$", text)), None)
+    if not found:
+        return None
+    name = NAME_END.split(" " + found.strip(), maxsplit=1)[0].strip(" '\"-")
+    if "మార్చ" in raw and "అని" not in raw:
+        name = name.removesuffix("గా")
+    if len(name) < 2 or NOT_A_NAME.search(name):
+        return None
+    return name
 
 
 def details(raw, waiting):
@@ -185,22 +267,8 @@ def details(raw, waiting):
         fields.pop("timeline")
     if fields.get("budget", 0) > 100000:
         fields.pop("budget")
-    if m := re.search(
-        r"(?:my name is|i am|i'm|name[: ]|mera naam|मेरा नाम|నా పేరు|naa peru)\s*([^,.;।!?\d+]{2,60})",
-        raw,
-        re.IGNORECASE,
-    ):
-        rawname = re.split(
-            r"\s+(?:and|phone|mobile|from|hai|है|at|budget|looking|aur|और|फोन|फ़ोन|मेरा|నా|మరియు|ఫోన్)(?=\s|$)",
-            m[1],
-            flags=re.IGNORECASE,
-        )[0].strip()
-        if not re.search(
-            r"\b(?:interested|looking|upset|angry|book|planning|buying|not|frustrated|annoyed|calling|asking)\b",
-            rawname,
-            re.IGNORECASE,
-        ):
-            fields["name"] = rawname
+    if name := introduced(raw, waiting):
+        fields["name"] = name
     elif waiting == "name" or (
         waiting not in ("confirm", "phone") and "phone" in fields
     ):
@@ -211,8 +279,9 @@ def details(raw, waiting):
         if (
             re.fullmatch(r"[^\W\d_][^\d,;:?!+]{0,55}", candidate)
             and len(candidate.split()) <= 4
+            and not QUESTION.search(candidate.casefold())
             and not re.search(
-                r"visit|phone|number|book |my |budget|मेरा फोन|confirm|lakeview|orchard|skyline|morning|afternoon|location|thank you|please|change|మొబైల్|फोन|फ़ोन|ఫోన్",
+                r"visit|phone|number|\bname\b|\bnaam\b|book |my |budget|price|मेरा फोन|नाम|confirm|lakeview|orchard|skyline|morning|afternoon|location|thank you|please|change|not sure|\blater\b|call me|మొబైల్|पेरు|फोन|फ़ोन|ఫోన్",
                 candidate,
                 re.IGNORECASE,
             )

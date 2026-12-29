@@ -280,6 +280,15 @@ def save_lead(conn, delivery, **data):
     return lead
 
 
+def add_contact(conn, handover_id, name, phone):
+    """Complete the request staff already have instead of creating a second one."""
+    conn.execute(
+        update(handovers)
+        .where(handovers.c.id == handover_id)
+        .values(name=name, phone=phone)
+    )
+
+
 def handover_to_human(conn, fields, reason, text):
     return save(
         conn,
