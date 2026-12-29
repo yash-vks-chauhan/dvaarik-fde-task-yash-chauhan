@@ -222,6 +222,13 @@ def respond(conn, delivery, book, state, raw, guess, *, spoken_language=None):
             fields.pop("date", None)
             state["waiting"] = "date"
             return result(msg("closed"), "refused")
+        if (
+            fields.get("date")
+            and fields["date"] < db.first_visit_date(fields.get("time")).isoformat()
+        ):
+            fields.pop("date")
+            state["waiting"] = "date"
+            return result(msg("past"), "refused")
         if fields.get("time") and not "10:00" <= fields["time"] <= "18:00":
             fields.pop("time", None)
             state["waiting"] = "time"
@@ -230,15 +237,6 @@ def respond(conn, delivery, book, state, raw, guess, *, spoken_language=None):
         for key in keys:
             if not fields.get(key):
                 return prompt(key)
-        if (
-            datetime.fromisoformat(fields["date"] + "T" + fields["time"]).replace(
-                tzinfo=db.IST
-            )
-            <= db.now()
-        ):
-            fields.pop("date", None)
-            state["waiting"] = "date"
-            return result(msg("past"), "refused")
         state["review"] = {k: fields[k] for k in keys}
         state["waiting"] = "confirm"
         return result(

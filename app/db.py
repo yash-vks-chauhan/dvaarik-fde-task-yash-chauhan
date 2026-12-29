@@ -6,7 +6,7 @@ import json
 import logging
 import secrets
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -114,6 +114,18 @@ def database(url):
 
 def now():
     return datetime.now(IST)
+
+
+def first_visit_date(clock=None):
+    """Earliest open day with a future visit time, in Hyderabad."""
+    current = now()
+    day = current.date()
+    latest = clock if clock and "10:00" <= clock <= "18:00" else "18:00"
+    if current.strftime("%H:%M") >= latest:
+        day += timedelta(days=1)
+    if day.weekday() == 6:
+        day += timedelta(days=1)
+    return day
 
 
 def save(conn, table, **values):

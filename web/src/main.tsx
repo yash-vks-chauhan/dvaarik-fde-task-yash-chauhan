@@ -2,11 +2,12 @@ import {useState,useRef,useEffect} from 'react'
 import {createRoot} from 'react-dom/client'
 import {languages, useVoice, type Language} from './voice'
 import {Comparison, type ComparisonData} from './Comparison'
+import {VisitCalendar, asksForDate, type DatePicker} from './VisitCalendar'
 import {ArrowUp,BookOpen,CalendarDays,Headphones,MessageCircle,Mic,Plus,RefreshCw,Square,Sunrise,Users,Volume2,VolumeX,Webhook,ArrowUpRight,Home} from 'lucide-react'
 import './style.css'
 
 type Info={local_voice:boolean,projects:string[],model:string,remote:boolean,protected:boolean}
-type Turn={reply:string,language:Language,choices?:string[],model?:string,sources?:{page:number,project:string}[],action?:string,mine?:boolean,comparison?:ComparisonData}
+type Turn={reply:string,language:Language,choices?:string[],model?:string,sources?:{page:number,project:string}[],action?:string,mine?:boolean,comparison?:ComparisonData,date_picker?:DatePicker}
 const prompts={
  en:["Compare projects","Show 2 BHK prices","Book a site visit"],
  hi:["प्रोजेक्ट की तुलना करें","2 BHK की कीमत","साइट विज़िट बुक करें"],
@@ -53,20 +54,22 @@ function Desk({localVoice}:{localVoice:boolean}){
  const comparison=scroll.current.querySelector('.bot:last-child .comparison')
  if(comparison)comparison.closest('article')?.scrollIntoView({block:'nearest'})
  else scroll.current.scrollTop=scroll.current.scrollHeight},[items,sid,lang,busy])
- async function send(value:string, spoken=false){
+ async function send(value:string, spoken=false, display?:string){
    const s=value.trim()
    if(!s||busy||voice.listening)return
    dictated.current=false
    fail("");voice.warn("");wait(true);set("")
-   show(a=>[...a,{mine:true,reply:s,language:lang}])
+   show(a=>[...a,{mine:true,reply:display||s,language:lang}])
+   let pickingDate=false
    try{
     const r=await fetch("/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({session_id:sid,message:s,language:lang,spoken})})
     if(!r.ok)throw Error()
     const turn:Turn=await r.json()
+    pickingDate=asksForDate(turn)
     show(a=>[...a,turn]);change(turn.language)
     if(voice.enabled){try{voice.speak(turn.reply,turn.language)}catch{voice.warn("Voice unavailable. The full reply is in chat.")}}
    }catch{dictated.current=spoken;fail("No reply received. Check your connection and try again.");set(s);show(a=>a.slice(0,-1))}
-   finally{wait(false);input.current?.focus()}
+   finally{wait(false);if(pickingDate)input.current?.blur();else input.current?.focus({preventScroll:true})}
  }
  return <main className="desk">
  <div className="tools"><div><span className="dot"/>Sunrise assistant</div><div>
@@ -86,6 +89,8 @@ function Desk({localVoice}:{localVoice:boolean}){
    {it.comparison.follow_up && <div>{it.comparison.follow_up}</div>}
  </> : <div className={'bubble '+(it.action||'')}>{it.reply}</div>}
  {!!it.sources?.length&&<div className="sources">{it.sources.map(h=><a key={h.page} href={"/brochure.pdf#page="+h.page} target="_blank" rel="noreferrer"><BookOpen/>{h.project} · p. {h.page}</a>)}</div>}
+ {i===items.length-1&&asksForDate(it)&&<VisitCalendar language={lang} picker={it.date_picker}
+   disabled={busy||voice.listening||voice.processing} onPick={(date,label)=>send(date,false,label)}/>}
  {i===items.length-1&&it.choices?.map(c=><button className="chip" key={c} onClick={()=>send(c)}>{c}</button>)}
  </article>)}{busy&&<span className="thinking">Checking…</span>}</div>}
  </div>

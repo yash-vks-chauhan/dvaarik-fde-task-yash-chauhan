@@ -1,0 +1,83 @@
+.visit-calendar {
+  width: min(100%, 23rem);
+  margin-top: 0.7rem;
+  padding: 0.55rem 0.7rem 0.7rem;
+  background: #fcfefd;
+  border: 1px solid #cbdedb;
+  border-radius: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+.visit-nav,
+.visit-calendar small {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.visit-nav {
+  justify-content: space-between;
+  margin-bottom: 0.4rem;
+}
+.visit-nav strong {
+  text-align: center;
+  color: #124b43;
+}
+.visit-calendar button {
+  background: transparent;
+  color: #163d37;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  min-height: 42px;
+}
+.visit-nav button {
+  width: 42px;
+  flex: none;
+}
+.visit-month {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+  text-align: center;
+}
+.visit-month span {
+  font-size: 0.79rem;
+  color: #566d70;
+  padding-block: 0.2rem;
+}
+.visit-month button {
+  font-weight: 550;
+  font-size: 0.96rem;
+}
+.visit-month button:disabled {
+  opacity: 1;
+  color: #9ba9ac;
+  font-weight: 400;
+}
+.visit-month button[aria-current="date"]:enabled {
+  box-shadow: inset 0 0 0 1.5px #187466;
+}
+.visit-calendar button:enabled:is(:hover, :focus-visible) {
+  color: white;
+  background: #116155;
+}
+.visit-calendar button:focus-visible {
+  outline: 2px solid #c26615;
+  outline-offset: 1px;
+}
+.visit-calendar small {
+  margin-top: 0.35rem;
+  padding: 0.6rem 0.35rem 0;
+  border-top: 1px solid #dce9e6;
+  color: #51686a;
+}
+@media (max-width: 420px) {
+  .bot:has(.visit-calendar) {
+    max-width: 100%;
+  }
+  .visit-calendar {
+    padding-inline: 0.35rem;
+  }
+  .visit-month span {
+    font-size: 0.73rem;
+  }
+}

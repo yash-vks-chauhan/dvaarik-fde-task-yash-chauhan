@@ -324,6 +324,57 @@ def test_chart_skips_incomplete_or_unlisted_prices():
 
 
 @pytest.mark.parametrize(
+    "prompt,lang",
+    [
+        ("Book a site visit", "en"),
+        ("साइट विज़िट बुक करें", "hi"),
+        ("Visit book karo", "mix"),
+        ("సైట్ సందర్శన", "te"),
+    ],
+)
+def test_choose_date_in_chat(client, prompt, lang, monkeypatch):
+    assert "date_picker" not in chat(client, prompt)
+    answer = chat(client, "Skyline")
+    assert answer["language"] == lang
+    assert answer["date_picker"]["earliest"] == "2030-01-01"
+    monkeypatch.setattr(
+        Fake, "decide", lambda *args: pytest.fail("Unnecessary model call")
+    )
+    for unavailable in ("2029-12-31", "2030-01-06", "2030-02-31"):
+        retry = chat(client, unavailable)
+        assert "date_picker" in retry
+    answer = chat(client, "2030-02-01")
+    assert "date_picker" not in answer and answer["language"] == lang
+    assert answer["model"] == "Desk"
+    monkeypatch.setattr(Fake, "decide", lambda *args: None)
+    chat(client, "11 AM")
+    chat(client, "Meera")
+    review = chat(client, "9000000001")
+    assert review["action"] == "review" and "Skyline" in review["reply"]
+    assert not admin(client)["visits"]
+    assert chat(client, review["choices"][0])["action"] == "book_site_visit"
+    assert admin(client)["visits"][0]["date"] == "2030-02-01"
+
+
+def test_calendar_opens_next_month_when_saturday_has_closed(client, monkeypatch):
+    monkeypatch.setattr(db, "now", lambda: datetime(2030, 8, 31, 18, 0, tzinfo=db.IST))
+    reply = chat(client, "Book a visit at Skyline")
+    assert reply["date_picker"]["earliest"] == "2030-09-02"
+    assert chat(client, "2030-08-31")["action"] == "refused"
+    assert "date_picker" not in chat(client, "cancel")
+
+
+def test_calendar_keeps_previously_selected_time(client, monkeypatch):
+    monkeypatch.setattr(db, "now", lambda: datetime(2030, 1, 1, 11, 0, tzinfo=db.IST))
+    answer = chat(client, "Book Skyline at 10 AM")
+    assert answer["date_picker"] == {"earliest": "2030-01-02", "time": "10:00"}
+    assert chat(client, "2030-01-01")["action"] == "refused"
+    assert "date_picker" not in chat(client, "2030-01-02")
+    chat(client, "Meera")
+    assert "10:00 AM" in chat(client, "9000000001")["reply"]
+
+
+@pytest.mark.parametrize(
     "sentence,lang,confirm",
     [
         ("Book a visit at Orchard on Saturday at 11 AM", "en", "yes"),

@@ -152,8 +152,13 @@ def create_app(
                 "message": data.message,
             }
             # Never forward contact fields from a pending form to a remote model.
-            if state.get("waiting") in ("phone", "name", "confirm") or re.search(
-                PHONE, normalize(data.message)
+            calendar_selection = state.get("waiting") == "date" and re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}", data.message
+            )
+            if (
+                calendar_selection
+                or state.get("waiting") in ("phone", "name", "confirm")
+                or re.search(PHONE, normalize(data.message))
             ):
                 guess = None
             else:
@@ -175,6 +180,12 @@ def create_app(
                     if answer["action"] != "answer" or state.get("waiting")
                     else "Guide"
                 )
+                if state.get("flow") == "visit" and state.get("waiting") == "date":
+                    clock = state["fields"].get("time")
+                    answer["date_picker"] = {
+                        "earliest": db.first_visit_date(clock).isoformat(),
+                        "time": clock,
+                    }
                 if row:
                     changed = conn.execute(
                         update(db.sessions)
